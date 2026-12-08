@@ -1129,8 +1129,16 @@ body {
 	color: var(--tl-color-text-1);
 }
 
+/* M3b: the decompose entry + the collapse button share the header's right side. */
+.ImagePipelineSidebar-headerActions {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+}
+
 .ImagePipelineSidebar-railTop {
 	justify-content: center;
+	gap: 2px;
 }
 
 .ImagePipelineSidebar-search {

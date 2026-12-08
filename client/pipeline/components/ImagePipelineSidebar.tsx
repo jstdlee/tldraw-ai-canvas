@@ -37,6 +37,7 @@ import {
 } from '../../ui'
 import { NEW_NODE_FONT_PX } from '../constants'
 import { $customNodes, addCustomNodeToCanvas, deleteCustomNode, refreshCustomNodes, type CustomNodeMeta } from '../customNodes'
+import { DecomposePicker } from './DecomposePicker'
 import { getNodeDefinitions, NodeType } from '../nodes/nodeTypes'
 import { createNodeAt } from '../placeNode'
 
@@ -428,6 +429,10 @@ export function ImagePipelineSidebar({ editor }: { editor: Editor }) {
 			{rail ? (
 				<>
 					<div className="ImagePipelineSidebar-railTop">
+						{/* M3b: the one-sentence decompose entry lives in the sidebar's top row
+						    (App.tsx's DefaultToolbar overflows at 1680px and clips it invisible).
+						    The popover portals into the flyout root, so it needs flyoutsReady. */}
+						{flyoutsReady && <DecomposePicker editor={editor} />}
 						<UiIconButton
 							className="ImagePipelineSidebar-railButton"
 							icon={<IconSidebarExpand />}
@@ -484,11 +489,14 @@ export function ImagePipelineSidebar({ editor }: { editor: Editor }) {
 				<>
 					<div className="ImagePipelineSidebar-header">
 						<span>Nodes</span>
-						<UiIconButton
-							icon={<IconSidebarCollapse />}
-							title="Collapse (Shift+B)"
-							onClick={() => $libraryRail.set(true)}
-						/>
+						<div className="ImagePipelineSidebar-headerActions">
+							{flyoutsReady && <DecomposePicker editor={editor} />}
+							<UiIconButton
+								icon={<IconSidebarCollapse />}
+								title="Collapse (Shift+B)"
+								onClick={() => $libraryRail.set(true)}
+							/>
+						</div>
 					</div>
 					<div className="ImagePipelineSidebar-search">
 						<UiTextInput

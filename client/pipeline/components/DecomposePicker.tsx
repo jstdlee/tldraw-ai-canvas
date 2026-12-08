@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useMaybeEditor, type Editor } from '@tldraw/editor'
 import {
 	TldrawUiButton,
 	TldrawUiButtonIcon,
@@ -6,22 +7,29 @@ import {
 	TldrawUiPopover,
 	TldrawUiPopoverContent,
 	TldrawUiPopoverTrigger,
-	useEditor,
 } from 'tldraw'
 import { decomposeAndPlace } from '../decompose'
 import { PipelineGraphIcon } from './icons/PipelineGraphIcon'
 
 /**
  * M3b (atomic-pipeline): the "build the whole graph from one sentence" entry
- * (PLAN AI scene 3), in the pipeline toolbar next to the template picker — the
- * least invasive spot for a canvas-level entry. One sentence in; the server's
- * decompose channel validates the graph draft and this places every card (DAG
- * layout, wires, each code card self-verifying through M3a's fixture flow).
- * The canvas is never blocked: the popover shows the live phase and closes when
- * the cards are placed (the code cards keep verifying on their own).
+ * (PLAN AI scene 3). One sentence in; the server's decompose channel validates
+ * the graph draft and this places every card (DAG layout, wires, each code card
+ * self-verifying through M3a's fixture flow). The canvas is never blocked: the
+ * popover shows the live phase and closes when the cards are placed (the code
+ * cards keep verifying on their own).
+ *
+ * It mounts in the pipeline sidebar's header (M3b e2e: App.tsx's DefaultToolbar
+ * overflows at 1680px and clips the entry to invisibility — the sidebar is a
+ * spot M3a/M3b explicitly allows). There it sits outside <Tldraw /> and takes
+ * the editor as a prop; inside Tldraw (toolbar / future callers) it falls back
+ * to the ambient editor context.
  */
-export function DecomposePicker() {
-	const editor = useEditor()
+export function DecomposePicker({ editor: editorProp }: { editor?: Editor }) {
+	// useMaybeEditor stays unconditional (rules of hooks); the prop just wins when given.
+	const ctxEditor = useMaybeEditor()
+	const editor = editorProp ?? ctxEditor
+	if (!editor) return null
 	const [isOpen, setIsOpen] = useState(false)
 	const [task, setTask] = useState('')
 	const [busy, setBusy] = useState<string | null>(null)

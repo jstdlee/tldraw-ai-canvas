@@ -52,7 +52,6 @@ import { registerNodeGuards } from './pipeline/nodeGuards'
 import { OnCanvasNodePicker } from './pipeline/components/OnCanvasNodePicker'
 import { PipelineRegions } from './pipeline/components/PipelineRegions'
 import { TemplatePicker } from './pipeline/components/TemplatePicker'
-import { DecomposePicker } from './pipeline/components/DecomposePicker'
 import { overrides as pipelineOverrides } from './pipeline/components/PipelineToolbar'
 import { ConnectionBindingUtil } from './pipeline/connection/ConnectionBindingUtil'
 import { ConnectionCenterHandleOverlayUtil } from './pipeline/connection/ConnectionCenterHandleOverlayUtil'
@@ -302,7 +301,8 @@ function App() {
 					<ToolbarItem tool="mermaid" />
 					<CommentToolbarItem />
 					<TableInsertMenu />
-					<DecomposePicker />
+					{/* DecomposePicker moved to ImagePipelineSidebar's header: this toolbar
+					    overflows at 1680px and clipped the entry invisible (M3b e2e blocker). */}
 					<TemplatePicker />
 				</DefaultToolbar>
 			),
