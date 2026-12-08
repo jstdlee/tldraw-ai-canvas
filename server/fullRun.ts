@@ -36,6 +36,7 @@ import { jsModule, execJs, execPython } from './exec'
 import { pythonWorker, execd } from './execProcesses'
 import { saveContent } from './http'
 import { ConfigError } from './config'
+import { resolveDataPath } from './dataFiles'
 
 /** The table-node op dispatch keys the worker knows (its ATOM_OPS via kind 'table'). */
 const TABLE_NODE_TYPES = new Set(['table'])
@@ -109,12 +110,12 @@ export async function fullRun(
 		const inputs: (RunValue | null)[] = wires.map((wire) => values.get(wire.from) ?? null)
 		// An upstream that failed / was unsupported / skipped does not deliver: skip this
 		// node too (honest, visible — never a silent zero).
-		if (wires.length && wires.every((wire, i) => inputs[i] === null) && wires.some((wire) => results.get(wire.from)?.status !== 'ok')) {
-			const bad = wires.map((wire) => results.get(wire.from)).find((r) => r && r.status !== 'ok')
+		const badUpstream = wires.map((wire) => results.get(wire.from)).find((result) => result && result.status !== 'ok')
+		if (badUpstream) {
 			results.set(id, {
 				id,
 				status: 'skipped',
-				error: bad ? `upstream ${bad.id} did not deliver${bad.error ? `: ${bad.error}` : ''}` : 'an upstream did not deliver',
+				error: `upstream ${badUpstream.id} did not deliver${badUpstream.error ? `: ${badUpstream.error}` : ''}`,
 				ms: 0,
 				summary: { kind: 'none' },
 			})
@@ -219,7 +220,9 @@ async function runTableNode(node: FullRunGraphNode, props: Record<string, unknow
 	if (source === 'data') {
 		const dataFile = (props.dataFile as string) ?? ''
 		if (!dataFile.trim()) throw new Error('read_csv: choose a file in data/')
-		request.data = dataFile
+		// The same fixed-directory guard the preview uses — a declared file inside
+		// data/ and nothing else (the worker would otherwise read any relative path).
+		request.data = resolveDataPath(dataFile)
 	} else {
 		const text = (props.text as string) ?? ''
 		if (!text.trim()) throw new Error('No table: paste one, wire one in, or point the card at a data/ file')
@@ -242,7 +245,13 @@ interface AtomReply {
 	rows?: Record<string, unknown>[]
 	rowCount?: number
 	csv?: string | null
-	chart?: unknown
+	/** A chart atom's own draw data, top-level on the reply. */
+	xCol?: string
+	yCols?: string[]
+	labels?: string[]
+	series?: { name: string; values: (number | null)[] }[]
+	capped?: boolean
+	droppedCount?: number
 	maxrssKb?: number
 }
 
@@ -310,16 +319,28 @@ async function runChartAtomicNode(node: FullRunGraphNode, props: Record<string, 
 		clampNodeTimeout(props)
 	)) as AtomReply
 	if (!reply.ok) throw new Error(reply.error || 'the chart failed')
+	// The worker answers the draw data top-level (the same shape
+	// shared/chartAtomic.ts's prepare builds in the browser).
+	const chart = {
+		kind: reply.kind ?? node.type.slice(6),
+		xCol: reply.xCol ?? '',
+		yCols: reply.yCols ?? [],
+		rowCount: reply.rowCount ?? 0,
+		labels: reply.labels ?? [],
+		series: reply.series ?? [],
+		capped: reply.capped ?? false,
+		...(reply.droppedCount != null ? { droppedCount: reply.droppedCount } : {}),
+	}
 	const summary: FullRunNodeSummary = {
 		kind: 'chart',
 		columns: reply.columns ?? [],
 		rowCount: reply.rowCount ?? 0,
 		rows: rowObjects(reply.columns ?? [], reply.rows),
-		chart: (reply.chart as FullRunNodeSummary['chart']) ?? null,
+		chart,
 		...(reply.maxrssKb ? { maxrssKb: reply.maxrssKb } : {}),
 	}
 	// The chart's downstream output is its (small) draw-data JSON — never a big frame.
-	return { text: JSON.stringify(reply.chart ?? null), summary }
+	return { text: JSON.stringify(chart), summary }
 }
 
 // --- merge / output / save: cheap local logic --------------------------------

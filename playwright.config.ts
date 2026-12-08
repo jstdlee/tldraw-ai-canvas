@@ -9,7 +9,13 @@ import { defineConfig, devices } from '@playwright/test'
 // E2E_API_PORT let a second agent run this suite on its own ports at the same time (WP24).
 const WEB_PORT = Number(process.env.E2E_WEB_PORT ?? 5185)
 const API_PORT = Number(process.env.E2E_API_PORT ?? 8795)
-const DATA_DIR = mkdtempSync(join(tmpdir(), 'tldraw-e2e-'))
+// M5: DATA_DIR is DERIVED, not mkdtemp'd, for the same reason the library dir is —
+// the M5 spec generates its synthetic csv into the dir the API server actually uses.
+// rm + recreate keeps the "fresh temp, never the real data/" contract.
+const DATA_DIR = join(tmpdir(), `tldraw-e2e-data-${API_PORT}`)
+rmSync(DATA_DIR, { recursive: true, force: true })
+mkdirSync(DATA_DIR, { recursive: true })
+process.env.E2E_DATA_DIR = DATA_DIR
 // M4: the pipeline code library gets its own temp dir too — a derive e2e writes v2/v3/…
 // entries into whatever library the API server uses, and that must never be the repo's
 // library/ (the M3b runs left add-total-column.v2…v4 behind, exactly that leak).

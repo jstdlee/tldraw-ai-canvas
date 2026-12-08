@@ -37,11 +37,13 @@ export async function listDataFiles(): Promise<DataFileEntry[]> {
 	return out.sort((a, b) => a.name.localeCompare(b.name))
 }
 
-/** Resolve a card-declared relative path inside DATA_DIR, refusing everything else. */
+/** Resolve a card-declared relative path inside DATA_DIR, refusing everything else:
+ * no absolute paths, no traversal, no separators at all (files directly in data/,
+ * the same set listDataFiles declares). */
 export function resolveDataPath(relative: string): string {
 	const name = (relative ?? '').trim()
 	if (!name || name.includes('\0')) throw new ConfigError('data file: give a file name relative to data/')
-	if (name.startsWith('/') || name.includes('..') || name.includes(sep + sep)) {
+	if (name.startsWith('/') || name.includes('..') || name.includes('/') || name.includes('\\')) {
 		throw new ConfigError(`data file: ${name} is not a path inside data/`)
 	}
 	const full = resolve(DATA_DIR, name)
@@ -66,6 +68,11 @@ export interface DataFilePreview {
  * read line-by-line so a 1M-row file costs a few thousand bytes, not the file. */
 export async function readDataFilePreview(relative: string, maxRows = 10_000): Promise<DataFilePreview> {
 	const full = resolveDataPath(relative)
+	try {
+		await stat(full)
+	} catch {
+		throw new ConfigError(`data file: ${relative} does not exist in data/`)
+	}
 	const limit = Math.max(1, Math.min(10_000, maxRows))
 	const stream = createReadStream(full, { encoding: 'utf-8' })
 	const lines = createInterface({ input: stream, crlfDelay: Infinity })

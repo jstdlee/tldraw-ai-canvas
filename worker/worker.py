@@ -189,12 +189,23 @@ def main() -> None:
         if request.get("cmd") == "stop":
             break
         if request.get("cmd") == "atom":
-            print(json.dumps(handle_atom(request), default=str, allow_nan=False), flush=True)
+            _print_reply(handle_atom(request))
             continue
         if request.get("cmd") != "run":
             print(json.dumps({"ok": False, "error": f"unknown cmd: {request.get('cmd')!r}"}), flush=True)
             continue
-        print(json.dumps(handle(request), default=str, allow_nan=False), flush=True)
+        _print_reply(handle(request))
+
+
+def _print_reply(reply: dict) -> None:
+    """One reply per request, as one stdout line — never a crash: a reply that
+    cannot serialize strictly (a NaN/Infinity a run produced) comes back as a
+    structured error instead of killing the worker (the next request must get
+    an answer)."""
+    try:
+        print(json.dumps(reply, default=str, allow_nan=False), flush=True)
+    except (ValueError, TypeError):
+        print(json.dumps({"ok": False, "error": "the run produced a value JSON cannot represent (NaN/Infinity)"}, flush=True))
 
 
 # ---------------------------------------------------------------------------
@@ -532,13 +543,19 @@ def _op_unpivot(df, p):
         _column(df, name, "Columns to rows")
     key_name = (p.get("name") or "key").strip() or "key"
     value_name = (p.get("as") or "value").strip() or "value"
-    frames = []
+    # Per-row interleave (runTable's unpivotTable): each source row expands into
+    # its key/value pairs consecutively — a plain concat would put every qty row
+    # before every price row.
+    parts = []
     for value_col in value_cols:
         part = df[id_cols + [value_col]].copy()
         part.columns = id_cols + [value_name]
         part.insert(len(id_cols), key_name, value_col)
-        frames.append(part)
-    return pd.concat(frames, ignore_index=True)
+        part["__row"] = range(len(part))
+        parts.append(part)
+    merged = pd.concat(parts, ignore_index=True)
+    merged = merged.sort_values("__row", kind="stable").drop(columns="__row").reset_index(drop=True)
+    return merged
 
 
 def _df_source(request):
@@ -561,8 +578,22 @@ def _table_reply(df, max_rows, fullrun):
         "rows": clean.head(max_rows).to_dict(orient="records"),
     }
     if fullrun:
-        out["csv"] = df.to_csv(index=False)
+        out["csv"] = _csv_text(df)
     return out
+
+
+def _csv_text(df):
+    """The FULL result text. runTable String()s every cell — integral numbers
+    print without a float tail ('42', never pandas' '42.0') and missing cells
+    are '' — so the full-run csv the downstream cards receive is the same text
+    the browser preview showed."""
+    clean = df.astype(object).where(pd.notna(df), "")
+    for name in list(clean.columns):
+        numeric = pd.to_numeric(clean[name], errors="coerce")
+        integral = numeric.notna() & numeric.mod(1).eq(0) & numeric.abs().lt(2**53)
+        if integral.any():
+            clean.loc[integral, name] = numeric[integral].astype("int64")
+    return clean.to_csv(index=False)
 
 
 def _resolve_chart_columns(df, x, ys):
@@ -590,7 +621,9 @@ def _chart_reply(df, kind, p, max_rows, fullrun):
     x_col, y_cols = _resolve_chart_columns(df, x_req, ys_req)
     if not x_col:
         raise ValueError("Chart: the table has no columns to draw")
-    value_cols = [df[c] for c in y_cols]
+    # Both axes read as strings with NaN already blanked (a raw pandas cell would
+    # str() as 'nan' and parse back as a float NaN — a gap must stay None).
+    value_cols = [df[c].astype(object).where(pd.notna(df[c]), "").map(lambda v: str(v)) for c in y_cols]
     x_series = df[x_col].astype(object).where(pd.notna(df[x_col]), "").map(lambda v: str(v))
     row_count = int(len(df))
     base = {"ok": True, "kind": kind[6:], "xCol": x_col, "yCols": y_cols, "rowCount": row_count}
