@@ -21,3 +21,6 @@ mygo/resources/darwin-*/
 test-results/
 playwright-report/
 .playwright-mcp/
+
+# execd build output
+execd/execd

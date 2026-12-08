@@ -1,0 +1,1 @@
+{"code":"export function run() { return readFile('/etc/passwd') }"}
