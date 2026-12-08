@@ -263,7 +263,7 @@ describe('the pure layout (layered DAG, never overlapping existing cards)', () =
 				{ ref: 'a', kind: 'read_csv' },
 				{ ref: 'b', kind: 'filter' },
 				{ ref: 'c', kind: 'write' },
-			],
+			] as DecomposeNodeDraft[],
 			edges: [
 				{ from: 'a', to: 'b' },
 				{ from: 'a', to: 'c' },
