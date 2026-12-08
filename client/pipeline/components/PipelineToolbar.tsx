@@ -22,6 +22,7 @@ import {
 import { NEW_NODE_FONT_PX } from '../constants'
 import { NodeShape } from '../nodes/NodeShapeUtil'
 import { getNodeDefinitions, NodeType } from '../nodes/nodeTypes'
+import { DecomposePicker } from './DecomposePicker'
 import { TemplatePicker } from './TemplatePicker'
 
 function createNodeShape(editor: Editor, shapeId: TLShapeId, center: Vec, node: NodeType) {
@@ -107,6 +108,7 @@ export function PipelineToolbar() {
 				))}
 			</TldrawUiMenuGroup>
 			<TemplatePicker />
+			<DecomposePicker />
 			<DefaultQuickActions />
 			<DefaultActionsMenu />
 		</DefaultToolbar>
