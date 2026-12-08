@@ -10,6 +10,7 @@ import { TABLE_OPS, opSpec } from './tableOps'
 import { TEXT_TOOL_OPS } from './textTools'
 import { TEXT_AI_OPERATIONS } from './textAiOps'
 import { CHART_KINDS } from './chartOption'
+import { CHART_ATOMIC_AGGS } from './chartAtomic'
 import { JEV_KINDS } from './jevKinds'
 import { FILTER_PRESETS } from './imageFilters'
 
@@ -876,6 +877,72 @@ export const NODE_SPECS: Record<string, NodeSpec> = {
 		assistant: {
 			role: 'You pick the chart kind and x/y columns from the input table’s headers.',
 			chips: ['Bar chart of…', 'Line chart over time', 'Pie chart of…', 'Histogram of…', 'Scatter of… vs …'],
+			rules: ['Only use column names that exist in the input, when known.'],
+		},
+	},
+	// M5: the chart atomic family (docs/refactor/atomic-catalog.md's M5 section) —
+	// one visual mapping each, converged parameter set (≤6: text/x/y/agg/title).
+	chart_line: {
+		type: 'chart_line',
+		title: title('chart_line'),
+		group: groupOf('chart_line'),
+		purpose: purpose('chart_line'),
+		useWhen: 'Use to draw a line chart (a trend over x) from a table; usually the last step after a DataPipe.',
+		inputs: [tablePort('data', 'The table to chart.')],
+		outputs: [port('output', 'text', 'The prepared chart data as JSON.')],
+		fields: [
+			// The text fallback is a literal field, never wired (same rule as the chart card's own text).
+			field('text', 'longtext', 'Table text', 'Literal input table, used when the data port is not wired.', undefined, undefined, false),
+			field('x', 'text', 'X column', 'Column for the x axis.'),
+			field('y', 'text', 'Y column(s)', 'Comma-separated column(s); one series each.'),
+			field('agg', 'enum', 'Summary', 'Combine rows sharing the same x before drawing (none = raw, binned when over the point cap).', [...CHART_ATOMIC_AGGS]),
+			field('title', 'text', 'Title', 'Chart title.'),
+		],
+		assistant: {
+			role: 'You pick the x/y columns from the input table’s headers for a line chart.',
+			chips: ['Line chart of…', 'Trend over time'],
+			rules: ['Only use column names that exist in the input, when known.'],
+		},
+	},
+	chart_bar: {
+		type: 'chart_bar',
+		title: title('chart_bar'),
+		group: groupOf('chart_bar'),
+		purpose: purpose('chart_bar'),
+		useWhen: 'Use to draw a bar chart (categories compared side by side) from a table; usually the last step after a DataPipe.',
+		inputs: [tablePort('data', 'The table to chart.')],
+		outputs: [port('output', 'text', 'The prepared chart data as JSON.')],
+		fields: [
+			field('text', 'longtext', 'Table text', 'Literal input table, used when the data port is not wired.', undefined, undefined, false),
+			field('x', 'text', 'X column', 'Category column (one bar per distinct value).'),
+			field('y', 'text', 'Y column(s)', 'Comma-separated column(s); one series each.'),
+			field('agg', 'enum', 'Summary', 'Aggregate applied to each category (bars always aggregate — a wide table can never become thousands of bars).', CHART_ATOMIC_AGGS.filter((a) => a !== 'none')),
+			field('title', 'text', 'Title', 'Chart title.'),
+		],
+		assistant: {
+			role: 'You pick the x/y columns from the input table’s headers for a bar chart.',
+			chips: ['Bar chart of…', 'Compare … by …'],
+			rules: ['Only use column names that exist in the input, when known.'],
+		},
+	},
+	chart_pie: {
+		type: 'chart_pie',
+		title: title('chart_pie'),
+		group: groupOf('chart_pie'),
+		purpose: purpose('chart_pie'),
+		useWhen: 'Use to draw a pie chart (shares of a whole) from a table; usually the last step after a DataPipe.',
+		inputs: [tablePort('data', 'The table to chart.')],
+		outputs: [port('output', 'text', 'The prepared chart data as JSON.')],
+		fields: [
+			field('text', 'longtext', 'Table text', 'Literal input table, used when the data port is not wired.', undefined, undefined, false),
+			field('x', 'text', 'Category column', 'Column whose distinct values become the slices.'),
+			field('y', 'text', 'Y column', 'Value column aggregated per slice (the first one is used).'),
+			field('agg', 'enum', 'Summary', 'Aggregate applied to each slice (slices always aggregate — the tail folds into “Other”).', CHART_ATOMIC_AGGS.filter((a) => a !== 'none')),
+			field('title', 'text', 'Title', 'Chart title.'),
+		],
+		assistant: {
+			role: 'You pick the category/value columns from the input table’s headers for a pie chart.',
+			chips: ['Pie chart of…', 'Share of … by …'],
 			rules: ['Only use column names that exist in the input, when known.'],
 		},
 	},

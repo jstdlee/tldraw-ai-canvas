@@ -1008,7 +1008,7 @@ function chartSpecFrom(node: ChartNode, xCol: string, yCols: string[], series: s
  * so the chart looks right in both light and dark mode. */
 const CHART_PALETTE_IDS = ['blue', 'orange', 'green', 'violet', 'red', 'light-blue', 'yellow', 'grey'] as const
 
-function getChartTheme(editor: Editor): ChartTheme {
+export function getChartTheme(editor: Editor): ChartTheme {
 	const colors = editor.getCurrentTheme().colors[editor.getColorMode()]
 	return {
 		palette: CHART_PALETTE_IDS.map((id) => getColorValue(colors, id, 'solid')),

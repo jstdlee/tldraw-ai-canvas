@@ -53,6 +53,11 @@ export const NODE_PORTS: Record<string, NodePortList> = {
 		],
 	},
 	profile: { in: ['data'], out: ['output'], fields: ['text'] },
+	// M5: the chart atomic family (docs/refactor/atomic-catalog.md's M5 section) —
+	// one visual mapping each, converged parameters (x / y / agg / title + text).
+	chart_line: { in: ['data'], out: ['output'], fields: ['text', 'x', 'y', 'agg', 'title'] },
+	chart_bar: { in: ['data'], out: ['output'], fields: ['text', 'x', 'y', 'agg', 'title'] },
+	chart_pie: { in: ['data'], out: ['output'], fields: ['text', 'x', 'y', 'agg', 'title'] },
 	database: { in: ['sql', 'rows'], out: ['output', 'schema'], fields: ['sql', 'source'] },
 	openrouter: { in: [], out: ['output'], fields: ['model'] },
 	raw_model: { in: ['prompt', 'model'], out: ['output'], fields: ['url', 'model', 'keyRef', 'system', 'temperature', 'thinking', 'maxTokens'] },

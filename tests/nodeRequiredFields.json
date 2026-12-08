@@ -27,6 +27,33 @@
 		"xCol",
 		"yCol"
 	],
+	"chart_bar": [
+		"agg",
+		"error",
+		"text",
+		"title",
+		"type",
+		"x",
+		"y"
+	],
+	"chart_line": [
+		"agg",
+		"error",
+		"text",
+		"title",
+		"type",
+		"x",
+		"y"
+	],
+	"chart_pie": [
+		"agg",
+		"error",
+		"text",
+		"title",
+		"type",
+		"x",
+		"y"
+	],
 	"chat": [
 		"assistantMessage",
 		"error",

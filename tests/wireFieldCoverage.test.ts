@@ -54,6 +54,11 @@ const WIRED_FIELD_COVERAGE: Record<string, string[]> = {
 		'text', 'kind', 'xCol', 'yCol', 'dualScale', 'series', 'aggregate', 'stack', 'sort', 'top', 'otherRow',
 		'bins', 'title', 'xLabel', 'yLabel', 'labels', 'smooth',
 	],
+	// M5 chart atoms: x/y/agg/title are WireField rows; the text fallback is a literal
+	// field (spec marks it wire: false), so it is not in the manifest.
+	chart_line: ['x', 'y', 'agg', 'title'],
+	chart_bar: ['x', 'y', 'agg', 'title'],
+	chart_pie: ['x', 'y', 'agg', 'title'],
 	// WP26: the Format picker was removed (every table is auto-detected via parseTableText now);
 	// 'format' is no longer in profile's nodeSpecs field list at all.
 	profile: ['text'],

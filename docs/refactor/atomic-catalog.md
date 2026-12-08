@@ -56,3 +56,26 @@
 
 - 本 catalog 是 M2 的**冻结面**：M3（AI 分解）生成的图只允许使用白名单 builtin + code node 两类节点；M4（library 晋升）是 catalog 唯一的生长通道。
 - 裁剪名单的每一项都是**待 D 点头的提案**，点头的产出物才是后续里程碑的施工项；在此之前画布全部现有功能不动（PLAN 明令）。
+
+## M5 增补：chart 原子家族（2026-12-08，PLAN M5 授权）
+
+PLAN 的 M5 验收明确包含"chart 原子节点"：按原子判定设计 chart 家族并追加进本 catalog。这不是晋升通道的产物，而是 M5 里程碑授权的一次**白名单增补**（晋升机制从此对 chart 家族照常生效：只出不进，改行为走版本链）。
+
+### 增补的白名单条目（#11–#13）
+
+| # | 原子 | 参数（spec fields 口径） | 理由（为何高频） | 承诺的不变量（为何易错，code node 难写对） |
+| --- | --- | --- | --- | --- |
+| 11 | `chart_line` | 5（text/x/y/agg/title） | 表格→趋势线是数据管线最常见的终点之一 | **视觉映射语义收敛**：x 列缺失回退、y 列数值回退（沿用 chart 卡 resolveColumns 规则）、非数值/空单元格 = 间隙（null，绝不发明 0）、点数超上限（1000）→ 按行序等宽分箱取均值（大表不炸） |
+| 12 | `chart_bar` | 5（text/x/y/agg/title） | 分类对比是第二高频终点 | bar **必聚合**（agg 无 none 档）：同 x 合并后才画，宽表（类别数 > 1000）按值保头去尾并入 `(other)`——1M 行表不可能画出 1M 根柱子 |
+| 13 | `chart_pie` | 5（text/x/y/agg/title） | 占比图是第三高频终点 | pie **必聚合**且切片数封顶 12，尾部并入 `(other)`；空类别不成为切片 |
+
+白名单合计 13 个（#1–#10 + #11–#13）。
+
+### 为何三个原子、参数为何敢收敛（豁免/收敛设计说明）
+
+- **拆的是"高频+易错的视觉映射组合子"，不是拆参数堆**：17 参的 chart 卡里真正高频的是 bar/line/pie 三种 kind，每一种都带着一整套易错的列解析与聚合语义（上面"承诺的不变量"列）。三原子各自把"kind 选择"从参数里赶出去（一张卡一种映射），剩下的就是 x/y/agg/title 四个真参数 + 表格 text 兜底字段，全部 ≤6。
+- **不豁免、只收敛**：三原子不引用 PLAN 的豁免条款（merge/groupby/pivot 式），靠参数收敛直接过判定线。
+- **聚合档位即不变量的一部分**：line 独有 `none`（raw 逐行 + 超限分箱）；bar/pie 无 `none` 档（`none` 输入按 `sum` 处理，向后兼容已保存卡）。这条不对称是设计而非疏漏——raw 的 1M 点柱状图正是 chart 家族要消灭的炸画布形态。
+- **渲染无新依赖**：三原子在卡上以自绘 SVG 渲染（`shared/chartAtomic.ts` 出数据、卡组件画 SVG），不引 echarts；主题沿用 M2 的 palette 语义（`getChartTheme`：tldraw 主题的 blue/orange/green… 序列色 + 文本/轴/网格线色）。
+- **与全量执行的对偶**：浏览器侧在 ≤10k 预览窗口上出图；server 端 Full run 在**全量数据**上用 pandas 算同一套聚合（worker 的 chart 分发与 `prepareChartAtomic` 同语义，单测对拍），回传的只有聚合结果 + ≤10k 样本。
+- **AI 分解（M3b 场景 3）暂不生成 chart 原子**：decompose 白名单与 prompt 仍是 M2 冻结的十原子；chart 家族本期以手加卡与 Full run 为主，进入 decompose 白名单留给后续（catalog 先行、prompt 跟进，避免 M3b 已验收流程回归）。

@@ -186,6 +186,21 @@ export const NODE_DESCRIPTIONS: Record<string, NodeDescription> = {
 		description: 'Draws a bar, line, area, scatter, pie, histogram or heatmap chart from a table.',
 		keywords: ['chart', 'graph', 'plot', 'visualization', 'bar', 'line', 'area', 'scatter', 'pie', 'donut', 'histogram', 'heatmap'],
 	},
+	chart_line: {
+		title: 'Line chart',
+		description: 'Draws a line chart from a table: one series per y column over the x column, aggregated or raw.',
+		keywords: ['line', 'chart', 'trend', 'time series', 'plot'],
+	},
+	chart_bar: {
+		title: 'Bar chart',
+		description: 'Draws a bar chart from a table: one bar per x category, one series per y column, aggregated.',
+		keywords: ['bar', 'column', 'chart', 'compare', 'plot'],
+	},
+	chart_pie: {
+		title: 'Pie chart',
+		description: 'Draws a pie chart from a table: one slice per x category, values aggregated from the first y column.',
+		keywords: ['pie', 'share', 'proportion', 'chart', 'donut'],
+	},
 	profile: {
 		title: 'Profile',
 		description: 'Shows what is in a table: column types, fill rate, distinct values, min/max and a histogram.',

@@ -384,6 +384,17 @@ export const EXAMPLES: CanvasExample[] = [
 		{ id: 'a', type: 'database', x: 0, y: 0 },
 		{ id: 'b', type: 'output', x: 560, y: 0 },
 	], [{ from: 'a', fromPort: 'output', to: 'b', toPort: 'input' }]),
+	// M5: the chart atomic family — one visual mapping per card, self-drawn on the card.
+	step('chart-atoms', 'Atomic charts', 'One CSV feeds the three chart atoms: line, bar and pie. Each card draws its own mapping (SVG, no library) from x/y/aggregate.', [
+		{ id: 'a', type: 'prompt', x: 0, y: 0, props: { text: 'city,month,sales\nOslo,jan,3\nParis,jan,5\nOslo,feb,4\nParis,feb,7' } },
+		{ id: 'l', type: 'chart_line', x: 460, y: 0, props: { x: 'month', y: 'sales', agg: 'sum', title: 'Sales trend' } },
+		{ id: 'b', type: 'chart_bar', x: 920, y: 0, props: { x: 'city', y: 'sales', agg: 'sum', title: 'By city' } },
+		{ id: 'p', type: 'chart_pie', x: 1380, y: 0, props: { x: 'city', y: 'sales', agg: 'sum', title: 'Share' } },
+	], [
+		{ from: 'a', fromPort: 'output', to: 'l', toPort: 'data' },
+		{ from: 'a', fromPort: 'output', to: 'b', toPort: 'data' },
+		{ from: 'a', fromPort: 'output', to: 'p', toPort: 'data' },
+	]),
 	step('datapipe-chain', 'DataPipe chain', 'Inline CSV goes through Filter rows, then Group and summarise, then Chart. Each DataPipe does one step.', [
 		{ id: 'a', type: 'table', x: 0, y: 0, props: { text: CSV, format: 'auto', op: 'filter', column: 'score', as: '>', with: '4' } },
 		{ id: 'b', type: 'table', x: 520, y: 0, props: { format: 'auto', op: 'groupby', column: 'name', columns: 'score:sum' } },

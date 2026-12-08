@@ -3379,3 +3379,32 @@ body {
 	justify-content: flex-start;
 	padding: var(--tl-space-5, 20px) var(--tl-space-3) 0 0;
 }
+
+/* M5: the chart atomic family (chart_line / chart_bar / chart_pie) — self-drawn
+   SVG chart area plus the axis/series/palette info strip. */
+.ChartAtomicNode-info {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	margin: 2px var(--tl-space-4) 2px;
+	font-size: 10px;
+	color: var(--tl-color-text-2, #888);
+	overflow: hidden;
+	white-space: nowrap;
+}
+.ChartAtomicNode-palette {
+	display: inline-flex;
+	gap: 3px;
+	flex: none;
+}
+.ChartAtomicNode-palette i {
+	width: 10px;
+	height: 10px;
+	border-radius: 2px;
+	display: inline-block;
+}
+.ChartAtomicNode-svg {
+	display: block;
+	border-radius: var(--tl-radius-2, 6px);
+}

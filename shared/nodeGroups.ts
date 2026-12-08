@@ -42,6 +42,10 @@ export const NODE_CATEGORY: Record<string, NodeGroupId> = {
 	database: 'data',
 	postgres: 'data', // superseded by database, kept hidden for old canvases
 	chart: 'data',
+	// M5: the chart atomic family (docs/refactor/atomic-catalog.md's M5 section)
+	chart_line: 'data',
+	chart_bar: 'data',
+	chart_pie: 'data',
 	profile: 'data',
 	json_fields: 'data',
 	// Text

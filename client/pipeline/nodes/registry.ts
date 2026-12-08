@@ -31,6 +31,11 @@ import { PromptConcatNodeDefinition } from './types/PromptConcatNode'
 import { PromptNodeDefinition } from './types/PromptNode'
 import { RouterNodeDefinition } from './types/RouterNode'
 import { ChartNodeDefinition, ProfileNodeDefinition, TableNodeDefinition } from './types/DataNodes'
+import {
+	ChartBarNodeDefinition,
+	ChartLineNodeDefinition,
+	ChartPieNodeDefinition,
+} from './types/ChartAtomicNodes'
 import { DatabaseNodeDefinition } from './types/DatabaseNode'
 import { FileInNodeDefinition, UrlInNodeDefinition } from './types/InputNodes'
 import { ImageGenNodeDefinition } from './types/ImageGenNode'
@@ -133,6 +138,10 @@ export const NodeDefinitions = {
 	save: SaveNodeDefinition,
 	table: TableNodeDefinition,
 	chart: ChartNodeDefinition,
+	// M5: the chart atomic family (docs/refactor/atomic-catalog.md's M5 section)
+	chart_line: ChartLineNodeDefinition,
+	chart_bar: ChartBarNodeDefinition,
+	chart_pie: ChartPieNodeDefinition,
 	profile: ProfileNodeDefinition,
 	database: DatabaseNodeDefinition,
 	table_view: TableViewNodeDefinition,
