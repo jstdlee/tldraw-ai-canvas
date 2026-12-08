@@ -79,11 +79,24 @@ export function Port({ shapeId, portId }: { shapeId: TLShapeId; portId: PortId }
 
 	const color = PORT_TYPE_COLORS[port.dataType]
 
+	// M2 wire schema guard: while a dragged wire hovers this port and its declared input
+	// schema rejects the wire, say why — a small label next to the port for the drag's length.
+	const blockedReason = useValue(
+		'port blocked reason',
+		() => {
+			const { blocked } = portState.get(editor)
+			return blocked && blocked.port.shapeId === shapeId && blocked.port.portId === portId
+				? blocked.reason
+				: null
+		},
+		[editor, shapeId, portId]
+	)
+
 	return (
 		<div
 			className={classNames(
 				`Port Port_${port.terminal}`,
-				isHinting ? 'Port_hinting' : isEligible ? 'Port_eligible' : undefined
+				blockedReason ? 'Port_blocked' : isHinting ? 'Port_hinting' : isEligible ? 'Port_eligible' : undefined
 			)}
 			style={{ '--port-color': color } as React.CSSProperties}
 			onPointerDown={() => {
@@ -94,6 +107,12 @@ export function Port({ shapeId, portId }: { shapeId: TLShapeId; portId: PortId }
 					dataType: port.dataType,
 				})
 			}}
-		/>
+		>
+			{blockedReason && (
+				<span className="Port-blockedReason" role="status">
+					{blockedReason}
+				</span>
+			)}
+		</div>
 	)
 }

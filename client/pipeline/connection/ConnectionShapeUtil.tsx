@@ -35,6 +35,8 @@ import { STOP_EXECUTION } from '../nodes/types/shared'
 import { getPortAtPoint } from '../ports/getPortAtPoint'
 import { findFirstCompatiblePort } from '../ports/portCompatibility'
 import { updatePortState } from '../ports/portState'
+import { wireSchemaViolation } from '../schemaGuard'
+import { queueFlowToast } from '../flowSafety'
 import {
 	createOrUpdateConnectionBinding,
 	getConnectionBindingPositionInPageSpace,
@@ -65,6 +67,13 @@ export class ConnectionShapeUtil extends ShapeUtil<ConnectionShape> {
 
 	/** Connection ID that will be replaced if the current drag completes on an occupied port. */
 	private pendingReplacementId: TLShapeId | null = null
+
+	/**
+	 * M2 wire schema guard: the rejection seen on the last drag tick (the port it hovered and
+	 * the reason), kept so the drag's end can tell "the user tried to drop on a port whose
+	 * declared input schema refuses this wire" (worth a toast) apart from an ordinary miss.
+	 */
+	private pendingSchemaReject: { port: { shapeId: TLShapeId; portId: string }; reason: string } | null = null
 
 	getDefaultProps(): ConnectionShape['props'] {
 		return {
@@ -196,6 +205,11 @@ export class ConnectionShapeUtil extends ShapeUtil<ConnectionShape> {
 			target.port.dataType !== 'any' &&
 			target.port.dataType !== dragDataType
 
+		// M2 wire schema guard: when the far end is a Code card's declared input schema, the
+		// source's last-run frame schema must satisfy it. A mismatch refuses the connection the
+		// same way an incompatible type does, and says why on the port while the drag lasts.
+		const schemaReject = !isTypeIncompatible ? this.schemaRejectFor(draggingTerminal, oppositeBinding, target) : null
+
 		// A wire into a loop-back port (For each "Result") closes the loop on purpose.
 		const oppositeIsFeedback =
 			!!oppositeBinding &&
@@ -203,9 +217,13 @@ export class ConnectionShapeUtil extends ShapeUtil<ConnectionShape> {
 		const intoFeedback = draggingTerminal === 'end' ? !!target?.port.feedback : oppositeIsFeedback
 		const wouldCreateACycle =
 			(!intoFeedback && target && nodesWhichWouldCreateACycle?.has(target.shape.id)) ?? false
-		if (!target || wouldCreateACycle || isTypeIncompatible) {
+		if (!target || wouldCreateACycle || isTypeIncompatible || schemaReject) {
 			this.pendingReplacementId = null
-			updatePortState(this.editor, { hintingPort: null })
+			this.pendingSchemaReject = schemaReject
+			updatePortState(this.editor, {
+				hintingPort: null,
+				blocked: schemaReject,
+			})
 
 			removeConnectionBinding(this.editor, connection, draggingTerminal)
 
@@ -227,8 +245,10 @@ export class ConnectionShapeUtil extends ShapeUtil<ConnectionShape> {
 				? existingConnectionOnTarget.connectionId
 				: null
 
+		this.pendingSchemaReject = null
 		updatePortState(this.editor, {
 			hintingPort: { portId: target.port.id, shapeId: target.shape.id },
+			blocked: null,
 		})
 
 		createOrUpdateConnectionBinding(this.editor, connection, target.shape, {
@@ -237,6 +257,44 @@ export class ConnectionShapeUtil extends ShapeUtil<ConnectionShape> {
 		})
 
 		return connection
+	}
+
+	/**
+	 * M2 wire schema guard: the declared-input-schema rejection (if any) for the pair the
+	 * drag is about to form, attached to the port under the pointer so its label can show
+	 * the reason. Dragging the input end: the target is the input port to guard, the
+	 * opposite binding is the source. Dragging the output end: the target is the new
+	 * source, and the guard lives on the wire's already-bound input end. Never throws —
+	 * a guard bug must not break a drag.
+	 */
+	private schemaRejectFor(
+		draggingTerminal: 'start' | 'end',
+		oppositeBinding: { toId: TLShapeId; props: { portId: string } } | undefined,
+		target: { shape: { id: TLShapeId }; port: { id: string } } | null
+	): { port: { shapeId: TLShapeId; portId: string }; reason: string } | null {
+		if (!target || !oppositeBinding) return null
+		try {
+			const reason =
+				draggingTerminal === 'end'
+					? wireSchemaViolation(
+							this.editor,
+							oppositeBinding.toId,
+							oppositeBinding.props.portId,
+							target.shape.id,
+							target.port.id
+						)
+					: wireSchemaViolation(
+							this.editor,
+							target.shape.id,
+							target.port.id,
+							oppositeBinding.toId,
+							oppositeBinding.props.portId
+						)
+			if (reason) return { port: { shapeId: target.shape.id, portId: target.port.id }, reason }
+		} catch {
+			// ignored — see the doc comment
+		}
+		return null
 	}
 
 	onHandleDragEnd(
@@ -249,13 +307,26 @@ export class ConnectionShapeUtil extends ShapeUtil<ConnectionShape> {
 			this.pendingReplacementId = null
 		}
 
-		updatePortState(this.editor, { hintingPort: null, eligiblePorts: null })
+		updatePortState(this.editor, { hintingPort: null, eligiblePorts: null, blocked: null })
 
 		const draggingTerminal = handle.id as 'start' | 'end'
 
 		const bindings = getConnectionBindings(this.editor, connection)
 		if (bindings[draggingTerminal]) {
+			this.pendingSchemaReject = null
 			return
+		}
+
+		// M2: the drag ended with no binding and a schema rejection was the last thing the
+		// wire hovered — tell the user why the connection was refused (the port label is gone
+		// now that the drag is over).
+		if (this.pendingSchemaReject) {
+			queueFlowToast(this.editor, {
+				title: 'Connection refused',
+				description: this.pendingSchemaReject.reason,
+				severity: 'warning',
+			})
+			this.pendingSchemaReject = null
 		}
 
 		// Released over a rectangle, circle, note, …: the output goes into that shape.

@@ -2343,6 +2343,152 @@ body {
 	gap: 6px;
 }
 
+/* M2: three-state badge (ghost / verified / stale), version, fixture section */
+
+.CodeNode-statusRow {
+	gap: var(--tl-space-2);
+	justify-content: flex-start;
+}
+
+.CodeNode-badge {
+	flex: 0 0 auto;
+	font-size: var(--fs-meta);
+	font-weight: 600;
+	padding: 1px 8px;
+	border-radius: 999px;
+	line-height: 1.6;
+}
+
+/* Draft: dashed outline — the card's contract is not proven yet. */
+.CodeNode-badge_ghost {
+	color: var(--tl-color-text-3);
+	border: 1px dashed var(--tl-color-text-3);
+	background: transparent;
+}
+
+/* Verified: the fixture run / clean run matched the declared schema. */
+.CodeNode-badge_verified {
+	color: var(--tl-color-text-1);
+	border: 1px solid var(--tl-color-selected-green, #2c9c6a);
+	background: color-mix(in srgb, #2c9c6a 14%, transparent);
+}
+
+/* Stale: the upstream schemas moved since the last verified run. */
+.CodeNode-badge_stale,
+.CodeNode-badge_carried {
+	color: var(--tl-color-text-1);
+	border: 1px solid #b8860b;
+	background: color-mix(in srgb, #ffd35c 30%, transparent);
+}
+
+.CodeNode-version {
+	flex: 0 0 auto;
+	font-family: ui-monospace, Menlo, monospace;
+	font-size: var(--fs-meta);
+	color: var(--tl-color-text-3);
+}
+
+.CodeNode-statusRow .UiButton {
+	flex: 0 0 auto;
+}
+
+.CodeNode-statusRow .NodeStatus {
+	margin-left: auto;
+}
+
+.CodeNode-schemaRow {
+	gap: var(--tl-space-2);
+}
+
+.CodeNode-schema {
+	flex: 1 1 auto !important;
+	min-width: 0;
+	padding: 0 6px !important;
+	font-size: var(--fs-mono);
+	font-family: ui-monospace, Menlo, monospace;
+	align-self: center !important;
+}
+
+.CodeNode-fixtureResult {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	height: calc(88px - 8px);
+	overflow: auto;
+	margin: var(--tl-space-2) var(--tl-space-4);
+	padding: 6px 8px;
+	border-radius: var(--tl-radius-2);
+	background: var(--tl-color-muted-0);
+	font-size: var(--fs-meta);
+}
+
+.CodeNode-fixturePass {
+	color: #2c9c6a;
+	font-weight: 500;
+}
+
+.CodeNode-fixtureFail {
+	color: #b8860b;
+	font-weight: 600;
+}
+
+.CodeNode-fixtureError {
+	color: var(--tl-color-text-2);
+}
+
+.CodeNode-fixtureLine {
+	color: var(--tl-color-text-2);
+	font-family: ui-monospace, Menlo, monospace;
+	white-space: nowrap;
+}
+
+.CodeNode-fixtureKind {
+	display: inline-block;
+	min-width: 44px;
+	text-align: center;
+	border-radius: 4px;
+	margin-right: 4px;
+	padding: 0 4px;
+	font-size: var(--fs-label);
+}
+
+.CodeNode-fixtureKind_missing {
+	background: color-mix(in srgb, #d9534f 22%, transparent);
+}
+
+.CodeNode-fixtureKind_extra {
+	background: color-mix(in srgb, #6c757d 22%, transparent);
+}
+
+.CodeNode-fixtureKind_type {
+	background: color-mix(in srgb, #b8860b 25%, transparent);
+}
+
+/* Port rejected by the wire schema guard: the dot itself goes red-ish and says why. */
+.Port.Port_blocked {
+	--port-color: #d9534f;
+}
+
+.Port-blockedReason {
+	position: absolute;
+	left: 14px;
+	top: 50%;
+	transform: translateY(-50%);
+	z-index: 30;
+	max-width: 320px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	padding: 3px 8px;
+	border-radius: var(--tl-radius-2);
+	background: var(--tl-color-background);
+	border: 1px solid #d9534f;
+	color: var(--tl-color-text-1);
+	font-size: var(--fs-label);
+	pointer-events: none;
+	box-shadow: 0 2px 8px rgb(0 0 0 / 20%);
+}
+
 /* Logic nodes */
 
 .NodeRow-right {
