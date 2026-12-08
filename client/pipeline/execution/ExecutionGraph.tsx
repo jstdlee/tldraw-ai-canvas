@@ -19,6 +19,7 @@ import { spillUnconnectedOutput } from '../autoSpill'
 import { runErrorMessage } from '../../../shared/runError'
 import { isRunCacheable } from '../../../shared/runCache'
 import { runHash } from '../../../shared/runHash'
+import { upstreamKeyForNode } from '../schemaGuard'
 import { setNodeRun } from './nodeRunState'
 import { getArrowInputs, writeArrowOutputs } from './arrows'
 import { currentRunSignal } from './executionState'
@@ -222,7 +223,20 @@ export class ExecutionGraph {
 			const resultKeys = new Set(definition.resultKeys ?? [])
 			hash = cacheHashFor(this.editor, node.shape, inputs)
 
-			if (!this.options.noCache && node.shape.props.lastRunHash === hash) {
+			// M2: a verified code card whose upstream schemas changed since that run is stale —
+			// its cached output must not flow on silently. Either the card re-runs here (which
+			// re-verifies it) or the user pressed "Carry on" on the card itself.
+			const silentlyStale =
+				nodeValue.type === 'code' &&
+				nodeValue.status === 'verified' &&
+				!nodeValue.carryOn &&
+				isCodeCardUpstreamStale(
+					this.editor,
+					nodeId,
+					nodeValue as { upstreamKey?: unknown; carryOn?: unknown }
+				)
+
+			if (!this.options.noCache && !silentlyStale && node.shape.props.lastRunHash === hash) {
 				const defaults = definition.getDefault() as unknown as Record<string, unknown>
 				// Error fields are empty after a good run, so they say nothing about stored output.
 				const outputKeys = [...resultKeys].filter((key) => key !== 'error' && key !== 'lastUsage')
@@ -517,4 +531,24 @@ function cacheHashFor(editor: Editor, shape: NodeShape, inputs: unknown): string
 		if (!resultKeys.has(key)) settings[key] = value
 	}
 	return runHash({ settings, inputs })
+}
+
+/**
+ * M2 (code cards): does the upstream still promise the schemas this card recorded at its
+ * last verified run? Both sides read the same key function (`upstreamKeyForNode`: the
+ * upstream's declared output schema for a code source, its last-run frame otherwise), so
+ * the two keys are comparable. Null on either side means "nothing recorded / no tables" —
+ * not stale.
+ */
+function isCodeCardUpstreamStale(
+	editor: Editor,
+	nodeId: TLShapeId,
+	nodeValue: { upstreamKey?: unknown; carryOn?: unknown }
+): boolean {
+	if (nodeValue.carryOn) return false
+	const recorded = typeof nodeValue.upstreamKey === 'string' ? nodeValue.upstreamKey : null
+	if (!recorded) return false
+	const current = upstreamKeyForNode(editor, nodeId)
+	if (!current) return false
+	return current !== recorded
 }
