@@ -25,7 +25,10 @@ Reply with ONLY one JSON object — no markdown fence, no prose before or after 
   true/false.)
 - `fixture`: a small CSV sample (header + 2–4 rows) for the node's first input, consistent
   with the declared input schema / upstream columns, that exercises the task — include an
-  edge row when the task implies one (0, empty string, negative number).
+  edge row when the task implies one (0, empty string, negative number). When the context
+  provides an upstream sample, the automatic test runs on THOSE rows (your `fixture` is
+  only the fallback for a card with nothing wired), so the output schema you declare must
+  hold for the upstream sample's columns, not just your fixture's.
 
 ## Program rules
 

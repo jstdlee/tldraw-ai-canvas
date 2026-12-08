@@ -324,9 +324,14 @@ export async function repairDraft(
 	return { draft: fixed, usage }
 }
 
-/** Probe with the flow's sample rule: the model's fixture, else the wired upstream sample. */
+/**
+ * The fixture the flow tests against: the WIRED UPSTREAM sample wins when one exists —
+ * the model's own proposal may drift from the real input's columns, and a fixture that
+ * never saw the real columns would verify a contract the actual run then breaks. The
+ * model's proposal is the fallback for a card with nothing wired upstream.
+ */
 function fixtureSampleFor(draft: CodegenDraft, request: PipelineCodegenRequest): string | null {
-	return draft.fixture?.trim() || request.inputSample?.trim() || null
+	return request.inputSample?.trim() || draft.fixture?.trim() || null
 }
 
 /**
@@ -371,7 +376,11 @@ export async function handlePipelineCodegen(
 		while (!verdict.ok && rounds < CODEGEN_MAX_REPAIR_ROUNDS) {
 			rounds++
 			const repair = await repairDraft(deps, request, config, draft, verdict, sample)
-			usage = repair.usage
+			usage = addUsage(usage, {
+				promptTokens: repair.usage.promptTokens,
+				completionTokens: repair.usage.completionTokens,
+				totalTokens: repair.usage.totalTokens,
+			})
 			draft = repair.draft
 			sample = fixtureSampleFor(draft, request) ?? sample
 			verdict = await probe({ inputNames: request.inputNames, outNames: request.outNames }, draft, sample)

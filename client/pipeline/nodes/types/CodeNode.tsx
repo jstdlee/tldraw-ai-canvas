@@ -328,13 +328,24 @@ function CodePortAnchor({
 function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 	const editor = useEditor()
 	const [busy, setBusy] = useState<string | null>(null)
-	const set = (patch: Partial<CodeNode>, outOfDate = true) =>
-		updateNode<CodeNode>(editor, shape, (n) => ({ ...n, ...patch }), outOfDate)
+	// M3a: every update reads the node from the editor FRESH. The AI generate flow chains
+	// several updates in one async run (land code → fixture run → clear the phase), and an
+	// update built on the render-time snapshot would clobber the previous step's write.
+	const applyNode = (update: (n: CodeNode) => Partial<CodeNode>, outOfDate = true) => {
+		const fresh = editor.getShape(shape.id)
+		if (!fresh || !editor.isShapeOfType<NodeShape>(fresh, 'node')) return
+		const current = (fresh.props.node as unknown) as CodeNode
+		editor.updateShape({
+			id: shape.id,
+			type: fresh.type,
+			props: { node: { ...current, ...update(current) }, isOutOfDate: outOfDate },
+		})
+	}
+	const set = (patch: Partial<CodeNode>, outOfDate = true) => applyNode(() => patch, outOfDate)
 	// M2: an edit to the code or a declared schema is a new contract — the card goes back to
 	// a draft (ghost), its schema version bumps, any stale-carry-on is forgotten.
 	const setContract = (patch: Partial<CodeNode>) =>
-		updateNode<CodeNode>(editor, shape, (n) => ({
-			...n,
+		applyNode((n) => ({
 			...patch,
 			status: statusAfterEdit(n.status),
 			schemaVersion: nextSchemaVersion(n.schemaVersion),
@@ -392,8 +403,7 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 				mismatches = compareSchemas(declared, actual)
 			}
 			const passed = !error && mismatches.length === 0
-			updateNode<CodeNode>(editor, shape, (n) => ({
-				...n,
+			applyNode((n) => ({
 				status: passed ? statusAfterPass(n.status) : statusAfterFixtureFailure(n.status),
 				upstreamKey: passed ? upstreamKeyForNode(editor, shape.id) : n.upstreamKey,
 				outputSchema: !n.outputSchema?.trim() && actual && passed ? formatSchemaText(actual) : n.outputSchema,
@@ -402,8 +412,7 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 			}))
 		} catch (e) {
 			const err = e as Error & { logs?: string[] }
-			updateNode<CodeNode>(editor, shape, (n) => ({
-				...n,
+			applyNode((n) => ({
 				status: statusAfterFixtureFailure(n.status),
 				fixtureResult: JSON.stringify({ ok: false, error: err.message }),
 			}))
