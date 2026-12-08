@@ -347,3 +347,56 @@ export async function* apiAgentRun(params: AgentRunParams, signal?: AbortSignal)
 		reader.releaseLock()
 	}
 }
+
+// --- Exec: local code execution for Code cards (M1 seam S4) ------------------
+
+/** A python run's structured reply (the worker's protocol; see server/exec.ts). */
+export interface ExecPythonResult {
+	ok: boolean
+	kind?: 'table' | 'outputs' | 'value'
+	columns?: string[]
+	rows?: Record<string, unknown>[]
+	rowCount?: number
+	outputs?: Record<string, string | null>
+	value?: unknown
+	stdout?: string
+	error?: string
+}
+
+/** Run python on the local machine (repo venv + pandas): the input table travels
+ * as CSV text (`csv`) and the code runs against it as `__df` (named inputs in `inputs`). */
+export function apiExecPython(
+	params: {
+		code: string
+		/** The wired input's table text (CSV content, not a path). */
+		csv?: string
+		inputs?: Record<string, string | null>
+		outNames?: string[]
+		timeoutMs?: number
+	},
+	signal?: AbortSignal
+): Promise<ExecPythonResult> {
+	return postJson<ExecPythonResult>('/api/exec/python', params, signal)
+}
+
+/** A js/ts run's structured reply from the moejs sidecar. */
+export interface ExecJsResult {
+	ok: boolean
+	result?: unknown
+	logs?: string[]
+	error?: string
+}
+
+/** Run js/ts on the local machine (execd sidecar); the code's convention is
+ * `export default (async) function run(inputs) { … }` — the server wraps it. */
+export function apiExecJs(
+	params: {
+		code: string
+		lang: 'js' | 'ts'
+		input?: Record<string, unknown>
+		timeoutMs?: number
+	},
+	signal?: AbortSignal
+): Promise<ExecJsResult> {
+	return postJson<ExecJsResult>('/api/exec/js', params, signal)
+}

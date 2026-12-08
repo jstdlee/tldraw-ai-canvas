@@ -14,9 +14,9 @@ import { currentRunSignal } from '../../execution/executionState'
 import { useState } from 'react'
 import { T, TldrawUiButton, useEditor } from 'tldraw'
 import { apiGenerateText } from '../../api/pipelineApi'
-import { extractCode, runCode } from '../../codeRunner'
+import { extractCode } from '../../codeRunner'
 import { CodeArea, TextAreaField } from '../../editors/CodeArea'
-import { runPython } from '../../pythonRunner'
+import { runCodeLocal, runPythonLocal } from '../../localRunner'
 import { NumberIcon } from '../../components/icons/NumberIcon'
 import { getNodeRowHeightPx, NODE_HEADER_HEIGHT_PX, NODE_ROW_HEADER_GAP_PX } from '../../constants'
 import { Port } from '../../ports/Port'
@@ -156,10 +156,14 @@ export class CodeNodeDefinition extends NodeDefinition<CodeNode> {
 		// fixed 15 s / 120 s limit).
 		const runOptions = { timeoutMs: clampCodeTimeoutSec(node.timeoutSec) * 1000, signal: currentRunSignal(this.editor) }
 		try {
+			// M1 (seam S3/S4): a Code card runs on the local machine — python on the
+			// repo venv, js/ts on the moejs sidecar — through the server's exec
+			// routes (client/pipeline/localRunner.ts). The browser runners
+			// (codeRunner.ts / pythonRunner.ts) stay for everything else.
 			const { outputs, logs } =
 				node.lang === 'py'
-					? await runPython(node.code, args, outNames, runOptions)
-					: await runCode(node.code, node.lang === 'js' ? 'js' : 'ts', args, outNames, runOptions)
+					? await runPythonLocal(node.code, args, outNames, runOptions)
+					: await runCodeLocal(node.code, node.lang === 'ts' ? 'ts' : 'js', args, outNames, runOptions)
 			// Runners key results by output NAME; map them back onto stable port ids.
 			const byPort = Object.fromEntries(portIds.map((id, i) => [id, outputs[outNames[i]] ?? null]))
 			if (portIds.every((id) => byPort[id] == null)) {
