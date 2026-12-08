@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs'
+import { copyFileSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defineConfig, devices } from '@playwright/test'
@@ -10,6 +10,21 @@ import { defineConfig, devices } from '@playwright/test'
 const WEB_PORT = Number(process.env.E2E_WEB_PORT ?? 5185)
 const API_PORT = Number(process.env.E2E_API_PORT ?? 8795)
 const DATA_DIR = mkdtempSync(join(tmpdir(), 'tldraw-e2e-'))
+// M4: the pipeline code library gets its own temp dir too — a derive e2e writes v2/v3/…
+// entries into whatever library the API server uses, and that must never be the repo's
+// library/ (the M3b runs left add-total-column.v2…v4 behind, exactly that leak).
+const LIBRARY_DIR = mkdtempSync(join(tmpdir(), 'tldraw-e2e-library-'))
+// The specs drive the seeded v1 entry (the derive test picks it), so the seed is COPIED
+// in — the temp library starts as the repo's seed content, and every e2e write (the
+// derived v2/v3/…) lands in the temp dir, never in the repo's library/.
+try {
+	copyFileSync(join(process.cwd(), 'library', 'add-total-column.v1.json'), join(LIBRARY_DIR, 'add-total-column.v1.json'))
+} catch {
+	// No seed in the repo: the picker simply starts empty; only the derive spec cares.
+}
+// Test specs read this to seed/inspect the e2e library directly (workers inherit the
+// runner's env, which this config module mutates at load).
+process.env.E2E_LIBRARY_DIR = LIBRARY_DIR
 
 export default defineConfig({
 	testDir: 'tests/e2e',
@@ -28,7 +43,7 @@ export default defineConfig({
 		{
 			command: `${join('node_modules', '.bin', 'tsx')} watch --clear-screen=false server/index.ts`,
 			port: API_PORT,
-			env: { API_PORT: String(API_PORT), DATA_DIR, NODE_ENV: 'test' },
+			env: { API_PORT: String(API_PORT), DATA_DIR, OMPP_LIBRARY_DIR: LIBRARY_DIR, NODE_ENV: 'test' },
 			reuseExistingServer: false,
 			timeout: 30_000,
 			stdout: 'pipe',
