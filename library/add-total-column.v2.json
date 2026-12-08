@@ -1,0 +1,12 @@
+{
+ "name": "add-total-column",
+ "lang": "py",
+ "description": "adapt this item to the current card: keep its intent, fit the wired upstream schema and the declared output schema",
+ "code": "import pandas as pd\n\ndef transform(df):\n    df = df.copy()\n    df[\"total\"] = df[\"qty\"] * df[\"price\"]\n    return df[[\"product\", \"qty\", \"price\", \"total\"]]\n\noutput = transform(__df)",
+ "outputSchema": "product:text, qty:number, price:number, total:number",
+ "fixture": "product,qty,price\nmug,3,8.5\nlamp,1,42.0\nchair,2,120.5",
+ "task": "adapt this item to the current card: keep its intent, fit the wired upstream schema and the declared output schema",
+ "version": 2,
+ "parentId": "add-total-column.v1",
+ "id": "add-total-column.v2"
+}

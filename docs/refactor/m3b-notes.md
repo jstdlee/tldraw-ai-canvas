@@ -23,3 +23,11 @@
 ```
 OMPP_LIBRARY_DIR  # library 目录；默认 <repo>/library（测试指向临时目录）
 ```
+
+## e2e 走通记录（本轮收尾）
+- **坑 1 根因与修法（工具栏溢出）**：App.tsx 的 DefaultToolbar 在 1680px 下裁掉 DecomposePicker（`element is not visible`）。修法（最小侵入）：入口移到 **ImagePipelineSidebar 顶部** —— 完整模式挂在 header 右侧（新增 `.ImagePipelineSidebar-headerActions`，与 Collapse 并排），rail 模式挂在 railTop（与 Expand 并排）。DecomposePicker 增加可选 `editor` prop（sidebar 在 `<Tldraw/>` 之外，用 `useMaybeEditor()` 兜底），popover 经 sidebar 既有的 ContainerProvider/flyoutRoot 传送门（gated on `flyoutsReady`，同 GroupFlyout 前例）。spec 选择器改为 `.ImagePipelineSidebar-header button[title=…]`。
+- **坑 2 根因与修法（"From library" 未弹出）**：探针实测（截图/ DOM dump，无 LLM）——**libRow 其实弹出了**（356×40 的 bounding box，UI 截图正常），真正的失配是 spec 的选择器：picker 是 `NodeSelect→UiSelect`（styled 触发按钮 + 传送门菜单），**根本不是原生 `<select>`**，`.CodeNode-libRow select` 永远匹配不到。修法全在 spec：点 `.UiSelect-trigger` → 断言 `.tlui-menu` 含 `add-total-column v1` → 点菜单项 → Derive。
+- **新发现的坑 3（本轮修）**：derive 落卡后 `⤷ derived from` 行被裁成 1px —— AI 面板 block 高度写死 `AI_HEIGHT_PX(120)`，而 `getBodyHeightPx` 已按 showLibrary(+40)/derivedFrom(+22) 给卡片预留空间；block 不跟着长，后面画的行把 provenance 行盖没了。修法：block 高度同公式增长（CodeNode.tsx）。**未解之谜**：code 卡 run 状态里有一条 `Line 2: SyntaxError: invalid character '…' (U+2026)` 的历史 run 失败记录（14ms，且 fixture 已 verified 通过）——只有 ExecutionGraph 写 run 状态，但本场景没有任何已知路径对该卡发起过真实 run；不影响两条 e2e 的断言与截图，留待下轮查。
+- **坑 4（popover 不关闭，本轮修）**：`TldrawUiPopover` 的 open 是 `state || tlmenus-tracked`，程序化 `setIsOpen(false)` 不会从 tlmenus 注销 → 落卡后 popover 常驻（第一条 e2e 因此 toHaveCount(0) 失败）。修法：onBuild 成功后按 useMenuIsOpen 同款 id 规则 `tlmenus.deleteOpenMenu(…)`（context editor 在 `<Tldraw/>` 内带 contextId 后缀，sidebar 外用裸 id）。
+- **真实 LLM 耗时**：本轮两条 e2e 全绿各 ~12-14s（ decompose 或 derive 单次调用 + 代码卡自证/fixture 全链），远低于开发期 curl 的 25-40s 估计（DeepSeek V4.1 Flash via 网关，effort high）。route 层不回 usage/token（routes 直接 c.json(handle*())，usage 在 pipelineCodegen 内部聚合未外露）——token 数没拿到，留给下轮若需要再开。
+- 最终：vitest 1109/1109 绿；`npx playwright test tests/e2e/atomic-pipeline-m3b.spec.ts` 2 passed；typecheck 绿；截图 `docs/refactor/m3b-e2e.png`（多卡+连线）、`docs/refactor/m3b-e2e-derive.png`（含 ⤷ derived from 行）。

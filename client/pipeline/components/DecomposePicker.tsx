@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useMaybeEditor, type Editor } from '@tldraw/editor'
+import { tlmenus, useMaybeEditor, type Editor } from '@tldraw/editor'
 import {
 	TldrawUiButton,
 	TldrawUiButtonIcon,
@@ -10,6 +10,10 @@ import {
 } from 'tldraw'
 import { decomposeAndPlace } from '../decompose'
 import { PipelineGraphIcon } from './icons/PipelineGraphIcon'
+
+/** The popover's menu id — onBuild closes it in tlmenus under the same key tldraw's
+ * useMenuIsOpen registered (context-editor keyed inside <Tldraw />, plain outside). */
+const POPOVER_ID = 'decompose-picker'
 
 /**
  * M3b (atomic-pipeline): the "build the whole graph from one sentence" entry
@@ -28,17 +32,18 @@ import { PipelineGraphIcon } from './icons/PipelineGraphIcon'
 export function DecomposePicker({ editor: editorProp }: { editor?: Editor }) {
 	// useMaybeEditor stays unconditional (rules of hooks); the prop just wins when given.
 	const ctxEditor = useMaybeEditor()
-	const editor = editorProp ?? ctxEditor
-	if (!editor) return null
 	const [isOpen, setIsOpen] = useState(false)
 	const [task, setTask] = useState('')
 	const [busy, setBusy] = useState<string | null>(null)
 	const [error, setError] = useState<string | null>(null)
 	const inputRef = useRef<HTMLTextAreaElement>(null)
+	const editor = editorProp ?? ctxEditor
 
 	useEffect(() => {
 		if (isOpen) inputRef.current?.focus()
 	}, [isOpen])
+
+	if (!editor) return null
 
 	const onBuild = async () => {
 		if (!task.trim() || busy) return
@@ -47,6 +52,11 @@ export function DecomposePicker({ editor: editorProp }: { editor?: Editor }) {
 		try {
 			await decomposeAndPlace(editor, task, { onPhase: setBusy })
 			setTask('')
+			// A controlled TldrawUiPopover's open is `state || tlmenus-tracked` — setting
+			// the state alone leaves the popover open (e2e blocker). Close it in the same
+			// global registry tldraw's useMenuIsOpen registered it under, id derivation
+			// mirrored: the CONTEXT editor keys the id, not the prop one.
+			tlmenus.deleteOpenMenu(ctxEditor ? `${POPOVER_ID}-${ctxEditor.contextId}` : POPOVER_ID)
 			setIsOpen(false)
 		} catch (e) {
 			setError((e as Error).message)
@@ -56,7 +66,7 @@ export function DecomposePicker({ editor: editorProp }: { editor?: Editor }) {
 	}
 
 	return (
-		<TldrawUiPopover id="decompose-picker" open={isOpen} onOpenChange={setIsOpen}>
+		<TldrawUiPopover id={POPOVER_ID} open={isOpen} onOpenChange={setIsOpen}>
 			<TldrawUiPopoverTrigger>
 				<TldrawUiButton type="icon" title="Build the whole graph from one sentence">
 					<TldrawUiButtonIcon icon={<PipelineGraphIcon />} />

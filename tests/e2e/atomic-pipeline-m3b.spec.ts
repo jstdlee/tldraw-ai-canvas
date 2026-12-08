@@ -19,8 +19,10 @@ test('one sentence builds the whole graph: DataPipe + code + Output, wired and v
 	// -- Pre-existing content the placement must avoid: a card parked mid-canvas -----------
 	const parkedId = await createDefaultNode(page, 'number', { value: 7 }, { x: 600, y: 300 })
 
-	// -- The one sentence → the toolbar entry -----------------------------------------------
-	await page.locator('.tlui-toolbar button[title="Build the whole graph from one sentence"]').click()
+	// -- The one sentence → the sidebar entry -----------------------------------------------
+	// M3b e2e blocker fix: App.tsx's DefaultToolbar overflows at 1680px and clipped the
+	// entry invisible — it now lives in the pipeline sidebar's header (evidence in m3b-notes).
+	await page.locator('.ImagePipelineSidebar-header button[title="Build the whole graph from one sentence"]').click()
 	const taskBox = page.locator('.DecomposePicker-task')
 	await expect(taskBox).toBeVisible()
 	await taskBox.fill(`读这份 CSV（product,qty,price 列）:\n${CSV}\n新增 total=qty*price 一列，只保留 product 和 total 两列，最后展示结果`)
@@ -131,13 +133,18 @@ test('a library item adapts into a new version-chain entry on a code card (real 
 	await runNode(page, sourceId, 60_000)
 
 	// -- From library: pick the v1 item, let it adapt to the card's context -------------------
+	// M3b e2e blocker fix: the picker row DID open — but it is the app's styled UiSelect
+	// (a trigger button + portaled menu), never a native <select>, so the old
+	// `.CodeNode-libRow select` selector matched nothing (probe evidence in m3b-notes).
 	await page.locator(`[data-shape-id="${codeId}"] button`, { hasText: 'AI' }).first().click()
 	await page.locator(`[data-shape-id="${codeId}"] button`, { hasText: 'From library' }).first().click()
-	const select = page.locator(`[data-shape-id="${codeId}"] .CodeNode-libRow select`)
-	await expect(select).toBeVisible()
+	const picker = page.locator(`[data-shape-id="${codeId}"] .CodeNode-libRow .UiSelect-trigger`)
+	await expect(picker).toBeVisible()
 	// The picker lists the seeded v1 entry (name + version).
-	await expect(select.locator('option')).toContainText(/add-total-column v1/)
-	await select.selectOption({ label: 'add-total-column v1' })
+	await picker.click()
+	const option = page.locator('.tlui-menu button', { hasText: 'add-total-column v1' }).first()
+	await expect(option).toBeVisible()
+	await option.click()
 	await page.locator(`[data-shape-id="${codeId}"] button`, { hasText: 'Derive' }).first().click()
 
 	// -- The adaptation lands verified and the card names its provenance ----------------------

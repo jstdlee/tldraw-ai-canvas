@@ -716,7 +716,19 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 				/>
 			</NodeRow>
 			{node.showAI && (
-				<div className="NodeField-block" style={{ height: AI_HEIGHT_PX }}>
+				<div
+					className="NodeField-block"
+					style={{
+						// M3b e2e: the block must grow with the open library row and the
+						// provenance line — getBodyHeightPx reserves their space on the card,
+						// but a fixed AI_HEIGHT_PX here clipped .CodeNode-derived to 1px
+						// (invisible under the rows painted after this block).
+						height:
+							AI_HEIGHT_PX +
+							(node.showLibrary ? LIBRARY_ROW_PX : 0) +
+							(node.derivedFrom ? DERIVED_ROW_PX : 0),
+					}}
+				>
 					<TextAreaField
 						title="Code request"
 						height={72}
