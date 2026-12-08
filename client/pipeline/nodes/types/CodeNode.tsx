@@ -10,13 +10,29 @@ import {
 import { DEFAULT_PYTHON } from '../../../../shared/pythonSource'
 import { clampCodeTimeoutSec, CODE_DEFAULT_TIMEOUT_SEC, CODE_MAX_TIMEOUT_SEC } from '../../../../shared/codeRun'
 import { isAbortError } from '../../../../shared/abort'
+import {
+	nextSchemaVersion,
+	statusAfterEdit,
+	statusAfterFixtureFailure,
+	statusAfterPass,
+	displayStatus,
+} from '../../../../shared/codeStatus'
+import {
+	compareSchemas,
+	formatSchemaText,
+	inferTableSchema,
+	parseSchemaText,
+	type SchemaMismatch,
+} from '../../../../shared/frameSchema'
 import { currentRunSignal } from '../../execution/executionState'
 import { useState } from 'react'
-import { T, TldrawUiButton, useEditor } from 'tldraw'
+import classNames from 'classnames'
+import { T, TldrawUiButton, useEditor, useValue } from 'tldraw'
 import { apiGenerateText } from '../../api/pipelineApi'
 import { extractCode } from '../../codeRunner'
 import { CodeArea, TextAreaField } from '../../editors/CodeArea'
 import { runCodeLocal, runPythonLocal } from '../../localRunner'
+import { fixtureSampleForNode, upstreamKeyForNode } from '../../schemaGuard'
 import { NumberIcon } from '../../components/icons/NumberIcon'
 import { getNodeRowHeightPx, NODE_HEADER_HEIGHT_PX, NODE_ROW_HEADER_GAP_PX } from '../../constants'
 import { Port } from '../../ports/Port'
@@ -61,11 +77,36 @@ export const CodeNode = T.object({
 	lastOutputs: T.string.nullable(),
 	logs: T.string.nullable(),
 	error: T.string.nullable(),
+	// --- M2 (atomic-pipeline): three-state lifecycle + fixture mini-test + declared schemas.
+	// Every field is optional: a saved canvas from before M2 must keep validating as-is.
+	/** 'ghost' (draft, not verified) | 'verified' (fixture/contract held on a run) | undefined (treated as ghost). 'stale' is derived, never stored. */
+	status: T.string.optional(),
+	/** +1 on every code/schema edit; the contract is a new one each time. */
+	schemaVersion: T.number.optional(),
+	/** The upstream frame-schema key at the last verified run; compared live for staleness. */
+	upstreamKey: T.string.nullable().optional(),
+	/** Declared output frame schema, "name:type, …" (the fixture run compares against it). */
+	outputSchema: T.string.nullable().optional(),
+	/** Declared input column constraints for in1, "name:type, …" (the wire guard checks it). */
+	inputSchema: T.string.nullable().optional(),
+	/** Fixture sample: the table text fed to in1 by a fixture run. */
+	fixture: T.string.nullable().optional(),
+	/** Structured fixture outcome: JSON {ok, mismatches?, error?}. */
+	fixtureResult: T.string.nullable().optional(),
+	/** Whether the fixture section is open on the card. */
+	showFixture: T.boolean.optional(),
+	/** The user confirmed to carry on the stale results without a rerun (inline button). */
+	carryOn: T.boolean.optional(),
 })
 
 const CODE_HEIGHT_PX = 200
 const AI_HEIGHT_PX = 120
 const RESULT_HEIGHT_PX = 100
+// M2 fixture section: the sample textarea, and the box that shows the structured result.
+const FIXTURE_HEIGHT_PX = 72
+const FIXTURE_RESULT_HEIGHT_PX = 88
+const CODE_INPUT_SCHEMA_HINT = 'Column constraints for the first input, "name:type, …". A wire whose source frame lacks these columns is refused.'
+const CODE_OUTPUT_SCHEMA_HINT = 'The frame schema the code promises, "name:type, …". The fixture run compares against it.'
 const BASE_Y = NODE_HEADER_HEIGHT_PX + NODE_ROW_HEADER_GAP_PX
 
 const inputId = codeInputId
@@ -88,7 +129,9 @@ export class CodeNodeDefinition extends NodeDefinition<CodeNode> {
 	icon = <NumberIcon />
 	category = categoryOf('code')
 	override showsOutput = true
-	resultKeys = ['lastOutputs', 'logs', 'error'] as const
+	// fixtureResult joins the run-result fields: it is an outcome, not a setting, so it must
+	// not take part in the input-hash run cache (ExecutionGraph's cacheHashFor excludes these).
+	resultKeys = ['lastOutputs', 'logs', 'error', 'fixtureResult'] as const
 	getDefault(): CodeNode {
 		return {
 			type: 'code',
@@ -103,6 +146,16 @@ export class CodeNodeDefinition extends NodeDefinition<CodeNode> {
 			lastOutputs: null,
 			logs: null,
 			error: null,
+			// M2: a fresh card is a draft until a fixture run or a real run verifies it.
+			status: 'ghost',
+			schemaVersion: 1,
+			upstreamKey: null,
+			outputSchema: null,
+			inputSchema: null,
+			fixture: null,
+			fixtureResult: null,
+			showFixture: false,
+			carryOn: false,
 		}
 	}
 	override getWidthPx() {
@@ -118,10 +171,16 @@ export class CodeNodeDefinition extends NodeDefinition<CodeNode> {
 		const portRows = Math.max(this.inCount(node), this.outCount(node) - 1, 1)
 		// +4 rows (WP17): lang/inputCount/outputCount split off the AI-toggle row onto their
 		// own, plus a label row for the code field itself. +1 (WP45): Timeout.
+		// +1 (M2): the status row (three-state badge, version, fixture buttons).
+		// +2 rows + textarea + result (M2): the open fixture section (sample, both declared
+		// schemas, and — whenever one exists — the structured fixture outcome box).
+		const fixtureRows = node.showFixture ? 2 : 0
 		return (
-			getNodeRowHeightPx(shape.props.fontSize) * (portRows + 6) +
+			getNodeRowHeightPx(shape.props.fontSize) * (portRows + 7 + fixtureRows) +
 			CODE_HEIGHT_PX +
 			(node.showAI ? AI_HEIGHT_PX : 0) +
+			(node.showFixture ? FIXTURE_HEIGHT_PX : 0) +
+			(node.fixtureResult ? FIXTURE_RESULT_HEIGHT_PX : 0) +
 			RESULT_HEIGHT_PX
 		)
 	}
@@ -179,6 +238,7 @@ export class CodeNodeDefinition extends NodeDefinition<CodeNode> {
 			}
 			updateNode<CodeNode>(this.editor, shape, (n) => ({
 				...n,
+				...this.runFields(node, byPort[outputId(0)], shape.id),
 				lastOutputs: JSON.stringify(byPort),
 				logs: logs.join('\n') || null,
 				error: null,
@@ -193,11 +253,35 @@ export class CodeNodeDefinition extends NodeDefinition<CodeNode> {
 			updateNode<CodeNode>(
 				this.editor,
 				shape,
-				(n) => ({ ...n, error: err.message, logs: err.logs?.join('\n') || null }),
+				(n) => ({ ...n, error: err.message, logs: err.logs?.join('\n') || null, status: statusAfterFixtureFailure(n.status) }),
 				false
 			)
 			// RULES: report failure by throwing; the stored error keeps the card's own result box.
 			throw new Error(err.message)
+		}
+	}
+
+	/**
+	 * M2 lifecycle, run side: the fields a clean run writes. A clean run verifies the card.
+	 * The actual output frame schema (columns + inferred types, from the returned table
+	 * text) is checked against the declared output schema when one exists — a drift drops
+	 * the card back to ghost with the structured mismatch list — and passes bootstrap the
+	 * declaration when there wasn't one. The upstream schema key (via
+	 * `upstreamKeyForNode`, the same function the badge and the run cache read later) is
+	 * recorded so a later upstream change can show the card stale without a rerun ever
+	 * being silent. Applied inside execute's single node update: a second updateShape would
+	 * read a stale shape snapshot and clobber this one.
+	 */
+	private runFields(node: CodeNode, outText: string | null, shapeId: NodeShape['id']): Partial<CodeNode> {
+		const actual = inferTableSchema(outText)
+		const declared = parseSchemaText(node.outputSchema)
+		const mismatches = declared && actual ? compareSchemas(declared, actual) : []
+		return {
+			status: mismatches.length ? statusAfterFixtureFailure(node.status) : statusAfterPass(node.status),
+			upstreamKey: upstreamKeyForNode(this.editor, shapeId),
+			carryOn: false,
+			outputSchema: !node.outputSchema?.trim() && actual ? formatSchemaText(actual) : node.outputSchema,
+			fixtureResult: mismatches.length ? JSON.stringify({ ok: false, mismatches }) : null,
 		}
 	}
 	getOutputInfo(shape: NodeShape, node: CodeNode, inputs: InfoValues): InfoValues {
@@ -240,12 +324,91 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 	const [busy, setBusy] = useState<string | null>(null)
 	const set = (patch: Partial<CodeNode>, outOfDate = true) =>
 		updateNode<CodeNode>(editor, shape, (n) => ({ ...n, ...patch }), outOfDate)
+	// M2: an edit to the code or a declared schema is a new contract — the card goes back to
+	// a draft (ghost), its schema version bumps, any stale-carry-on is forgotten.
+	const setContract = (patch: Partial<CodeNode>) =>
+		updateNode<CodeNode>(editor, shape, (n) => ({
+			...n,
+			...patch,
+			status: statusAfterEdit(n.status),
+			schemaVersion: nextSchemaVersion(n.schemaVersion),
+			carryOn: false,
+			fixtureResult: null,
+		}))
 	const codeWired = useInputConnected(shape.id, 'field:code')
 	const inCount = clampCodeCount(node.inputCount)
 	const outCount = clampCodeCount(node.outputCount)
 	const inNames = codeInputNames(inCount, node.inputNames)
 	const outNames = codeOutputNames(outCount, node.outputNames)
 	const portRows = Math.max(inCount, outCount - 1, 1)
+
+	// M2 three-state badge: staleness is derived live from the wired inputs' current frame
+	// schemas vs the key recorded at the last verified run.
+	const currentUpstreamKey = useValue('code upstream key', () => upstreamKeyForNode(editor, shape.id), [editor, shape.id])
+	const display = displayStatus(node.status, {
+		currentUpstreamKey,
+		verifiedUpstreamKey: node.upstreamKey,
+		carryOn: node.carryOn,
+	})
+	const statusLabel = display === 'verified' ? 'verified' : display === 'stale' ? 'stale' : display === 'carried' ? 'stale · carried on' : 'ghost'
+
+	// M2 fixture mini-test: run the card against its (or the upstream's) sample on the local
+	// machine, then compare the result against the declared output schema, column by column.
+	const runFixture = async () => {
+		setBusy('Running fixture…')
+		try {
+			const sample = node.fixture?.trim() ? node.fixture.trim() : fixtureSampleForNode(editor, shape.id)
+			if (!sample) {
+				throw new Error('No fixture sample: wire a table upstream (and run it) or paste rows into the fixture box.')
+			}
+			const args: Record<string, string | null> = {}
+			for (let i = 0; i < inCount; i++) args[inNames[i]] = i === 0 ? sample : null
+			const runOptions = { timeoutMs: clampCodeTimeoutSec(node.timeoutSec) * 1000 }
+			const { outputs } =
+				node.lang === 'py'
+					? await runPythonLocal(node.code, args, outNames, runOptions)
+					: await runCodeLocal(node.code, node.lang === 'ts' ? 'ts' : 'js', args, outNames, runOptions)
+			const outText = outputs[outNames[0]] ?? null
+			const actual = inferTableSchema(outText)
+			const declared = parseSchemaText(node.outputSchema)
+			let mismatches: SchemaMismatch[] = []
+			let error: string | null = null
+			if (!actual) {
+				error = outText == null ? 'The fixture run produced no output.' : 'The fixture run did not produce a table (no columns to compare).'
+			} else if (declared) {
+				mismatches = compareSchemas(declared, actual)
+			}
+			const passed = !error && mismatches.length === 0
+			updateNode<CodeNode>(editor, shape, (n) => ({
+				...n,
+				status: passed ? statusAfterPass(n.status) : statusAfterFixtureFailure(n.status),
+				upstreamKey: passed ? upstreamKeyForNode(editor, shape.id) : n.upstreamKey,
+				outputSchema: !n.outputSchema?.trim() && actual && passed ? formatSchemaText(actual) : n.outputSchema,
+				fixtureResult: JSON.stringify(passed ? { ok: true } : { ok: false, mismatches, error }),
+				logs: null,
+			}))
+		} catch (e) {
+			const err = e as Error & { logs?: string[] }
+			updateNode<CodeNode>(editor, shape, (n) => ({
+				...n,
+				status: statusAfterFixtureFailure(n.status),
+				fixtureResult: JSON.stringify({ ok: false, error: err.message }),
+			}))
+		} finally {
+			setBusy(null)
+		}
+	}
+
+	// The structured fixture outcome, parsed for display.
+	let fixture: { ok: boolean; mismatches?: SchemaMismatch[]; error?: string } | null = null
+	if (node.fixtureResult) {
+		try {
+			fixture = JSON.parse(node.fixtureResult) as { ok: boolean; mismatches?: SchemaMismatch[]; error?: string }
+		} catch {
+			fixture = { ok: false, error: 'unreadable fixture result' }
+		}
+	}
+
 
 	const setInputName = (i: number, name: string) => {
 		const next = Array.from({ length: inCount }, (_, j) => node.inputNames?.[j] ?? '')
@@ -280,7 +443,7 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 				input: undefined,
 				temperature: 0.2,
 			})
-			set({ code: extractCode(text), lang: python ? 'py' : 'ts' })
+			setContract({ code: extractCode(text), lang: python ? 'py' : 'ts' })
 		} catch (e) {
 			set({ error: (e as Error).message }, false)
 		} finally {
@@ -355,7 +518,7 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 						const patch: Partial<CodeNode> = { lang }
 						if (lang === 'py' && node.code === DEFAULT_CODE) patch.code = DEFAULT_PYTHON
 						if (lang !== 'py' && node.code === DEFAULT_PYTHON) patch.code = DEFAULT_CODE
-						set(patch)
+						setContract(patch)
 					}}
 				>
 					<option value="ts">TypeScript</option>
@@ -423,10 +586,115 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 					</div>
 				</div>
 			)}
+			{/* M2: the three-state badge row — ghost (draft, dashed) / verified (green) / stale
+			    (yellow, upstream schema changed). "Carry on" is the inline stale acknowledgement. */}
+			<NodeRow className="CodeNode-statusRow">
+				<span
+					className={classNames('CodeNode-badge', `CodeNode-badge_${display}`)}
+					title={
+						display === 'verified'
+							? 'The declared contract held on the last fixture run / run'
+							: display === 'stale'
+								? 'The upstream schemas changed since the last verified run — rerun, or carry the old results on'
+								: display === 'carried'
+									? 'Stale, but you chose to keep the results without rerunning'
+									: 'Draft: not verified since the last edit'
+					}
+				>
+					{statusLabel}
+				</span>
+				<span className="CodeNode-version" title="Schema version — bumps on every code/schema edit">
+					v{node.schemaVersion ?? 1}
+				</span>
+				<UiButton
+					size="sm"
+					variant="low"
+					label={node.showFixture ? 'Fixture ▴' : 'Fixture ▾'}
+					title="Fixture sample and declared schemas"
+					onClick={() => set({ showFixture: !node.showFixture }, false)}
+				/>
+				<UiButton
+					size="sm"
+					variant="low"
+					label="Run fixture"
+					title="Run this code on the fixture sample and check it against the declared output schema"
+					disabled={!!busy}
+					onClick={() => void runFixture()}
+				/>
+				{display === 'stale' && (
+					<UiButton
+						size="sm"
+						variant="low"
+						label="Carry on"
+						title="Keep the current results without rerunning (they no longer match the upstream schema)"
+						onClick={() => set({ carryOn: true }, false)}
+					/>
+				)}
+				{busy && <span className="NodeStatus">{busy}</span>}
+			</NodeRow>
+			{node.showFixture && (
+				<div className="NodeField-block" style={{ height: FIXTURE_HEIGHT_PX }}>
+					<TextAreaField
+						title="Fixture sample"
+						height={44}
+						placeholder="Rows fed to the first input, e.g. product,qty,price … (empty: synthesized from the wired upstream)"
+						value={node.fixture ?? ''}
+						onChange={(fixture) => set({ fixture: fixture || null }, false)}
+					/>
+				</div>
+			)}
+			{node.showFixture && (
+				<>
+					<NodeRow className="CodeNode-schemaRow">
+						<span className="NodePortLabel" title={CODE_INPUT_SCHEMA_HINT}>
+							Input schema
+						</span>
+						<UiTextInput
+							className="CodeNode-schema"
+							title={CODE_INPUT_SCHEMA_HINT}
+							placeholder="qty:number, price:number"
+							value={node.inputSchema ?? ''}
+							onChange={(inputSchema) => setContract({ inputSchema: inputSchema || null })}
+						/>
+					</NodeRow>
+					<NodeRow className="CodeNode-schemaRow">
+						<span className="NodePortLabel" title={CODE_OUTPUT_SCHEMA_HINT}>
+							Output schema
+						</span>
+						<UiTextInput
+							className="CodeNode-schema"
+							title={CODE_OUTPUT_SCHEMA_HINT}
+							placeholder="product:text, total:number"
+							value={node.outputSchema ?? ''}
+							onChange={(outputSchema) => setContract({ outputSchema: outputSchema || null })}
+						/>
+					</NodeRow>
+				</>
+			)}
+			{fixture && (
+				<div className="CodeNode-fixtureResult NodeScroll">
+					{fixture.ok ? (
+						<span className="CodeNode-fixturePass">✓ fixture passed — output matches the declared schema</span>
+					) : (
+						<>
+							<span className="CodeNode-fixtureFail">fixture failed</span>
+							{fixture.error && <span className="CodeNode-fixtureLine CodeNode-fixtureError">{fixture.error}</span>}
+							{(fixture.mismatches ?? []).map((m, i) => (
+								<span key={i} className="CodeNode-fixtureLine">
+									<span className={`CodeNode-fixtureKind CodeNode-fixtureKind_${m.kind}`}>{m.kind}</span>
+									{m.kind === 'type'
+										? ` ${m.column} (declared ${m.expected}, got ${m.actual})`
+										: ` ${m.column}`}
+								</span>
+							))}
+						</>
+					)}
+				</div>
+			)}
 			<WireFieldHeader shapeId={shape.id} fieldKey="code" label="Code" />
 			{!codeWired && (
 				<div className="NodeGrow" style={{ minHeight: CODE_HEIGHT_PX }}>
-					<CodeArea value={node.code} lang={node.lang} onChange={(code) => set({ code })} />
+					<CodeArea value={node.code} lang={node.lang} onChange={(code) => setContract({ code })} />
 				</div>
 			)}
 			<NodeTextResult

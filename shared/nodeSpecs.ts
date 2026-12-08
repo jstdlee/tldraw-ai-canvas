@@ -746,6 +746,13 @@ export const NODE_SPECS: Record<string, NodeSpec> = {
 			// are unified.
 			field('inputNames', 'text', 'Input names', 'Comma-separated variable names for the input ports (in1, in2, …), read as arguments in code; default a, b, c…', undefined, undefined, false),
 			field('outputNames', 'text', 'Output names', 'Comma-separated variable names for the output ports (output, out2, …), returned from code; default matches the port id.', undefined, undefined, false),
+			// M2: declared schemas (wire: false — they are the card's own contract, not values
+			// another card can supply). `inputSchema` names the columns the FIRST input's table
+			// must have ("name:type, …"); the wire guard checks it when a wire is dropped on in1.
+			// `outputSchema` is the frame schema the code promises; the fixture run compares its
+			// actual output against it column by column.
+			field('inputSchema', 'text', 'Input schema', 'Declared column constraints for the first input, "name:type, name:type" (types: number/text/boolean). A wire whose source frame lacks these columns is refused.', undefined, undefined, false),
+			field('outputSchema', 'text', 'Output schema', 'Declared frame schema of the first output, "name:type, name:type". The fixture run compares against it; a first clean run bootstraps it from the actual frame.', undefined, undefined, false),
 		],
 		assistant: {
 			role: 'You write the code for this node: a small TypeScript/JavaScript/Python function matching the input/output count.',
