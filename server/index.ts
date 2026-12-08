@@ -25,6 +25,7 @@ import { DbConn } from '../shared/dbConn'
 import { resolveSecret } from '../shared/secrets'
 import { execJs, execPython, type ExecJsInput, type ExecPythonInput } from './exec'
 import { stopExecProcesses, warmUpExecProcesses } from './execProcesses'
+import { handlePipelineCodegen, RequestError, validateCodegenRequest } from './pipelineCodegen'
 import { SearchOptions, SearchProviderId } from '../shared/search'
 import { runSearch } from './search'
 import { loadSearchConfig, saveSearchConfig, SearchConfig } from './searchConfig'
@@ -90,7 +91,7 @@ app.use('*', async (c, next) => {
 })
 
 app.onError((err, c) => {
-	const status = err instanceof ConfigError || err instanceof DbError ? 400 : 500
+	const status = err instanceof ConfigError || err instanceof DbError || err instanceof RequestError ? 400 : 500
 	if (status === 500) console.error(err)
 	return c.json({ error: err.message ?? String(err) }, status)
 })
@@ -201,6 +202,13 @@ app.post('/api/exec/python', async (c) => {
 app.post('/api/exec/js', async (c) => {
 	const input = (await c.req.json()) as ExecJsInput
 	return c.json(await execJs(input))
+})
+
+// --- Pipeline codegen (M3a): the Code card's AI generate/repair channel -------
+
+app.post('/api/pipeline/codegen', async (c) => {
+	const request = validateCodegenRequest(await c.req.json())
+	return c.json(await handlePipelineCodegen(request))
 })
 
 // --- Web: HTTP request, download, save, link preview -------------------------

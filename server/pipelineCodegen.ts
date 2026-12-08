@@ -1,0 +1,312 @@
+/**
+ * M3a (atomic-pipeline): the codegen channel the Code card's AI button talks to.
+ *
+ * Flow (PLAN scene 1 + 2): a one-sentence task (+ the card's upstream schema
+ * context) goes into a prompt built from a repo template file
+ * (`server/prompts/codegen-generate.md` — reviewable, not hardcoded), the LLM
+ * answers with a forced-JSON object { code, outputSchema, fixture }, and the
+ * parsed draft is returned to the card, which lands it as a ghost draft and runs
+ * the M2 fixture mini-test. Scene 2's self-repair loop (fixture failure → back
+ * to the model, ≤3 rounds) lives in this module too once the fixture probe is
+ * wired (see `repairDraft` / `handlePipelineCodegen`).
+ *
+ * Every failure is structured: `{ ok: false, error, phase }` with the phase
+ * naming the stage (llm / parse / fixture / request). The LLM layer itself is
+ * `server/omppLlm.ts`; both are injectable so tests can drive the whole flow
+ * with a fake model.
+ */
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { formatSchemaText, type ColumnSchema } from '../shared/frameSchema'
+import {
+	PIPELINE_CODEGEN_LANGS,
+	type PipelineCodegenLang,
+	type PipelineCodegenReply,
+	type PipelineCodegenRequest,
+} from '../shared/pipelineCodegen'
+import { similarLibraryBlock, libraryDir } from './codeLibrary'
+import {
+	addUsage,
+	chatCompletion,
+	emptyUsage,
+	omppLlmConfig,
+	type ChatCompletionReply,
+	type OmppLlmConfig,
+	type UsageTotal,
+} from './omppLlm'
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const PROMPTS_DIR = join(REPO_ROOT, 'server', 'prompts')
+
+/** One draft parsed out of the model's JSON reply. */
+export interface CodegenDraft {
+	code: string
+	lang: PipelineCodegenLang
+	/** Declared output schema as "name:type, …" text (null when the model declared nothing usable). */
+	outputSchema: string | null
+	/** The model's fixture proposal (CSV text), null when unusable. */
+	fixture: string | null
+}
+
+/** The model's reply was not a usable JSON draft. */
+export class CodegenParseError extends Error {
+	constructor(message: string, readonly snippet: string) {
+		super(message)
+		this.name = 'CodegenParseError'
+	}
+}
+
+/** The parts of this flow a test can fake. */
+export interface CodegenDeps {
+	/** One chat completion: system + user in, the model's reply out. */
+	chat: (system: string | undefined, user: string) => Promise<ChatCompletionReply>
+}
+
+/** Default deps: the real gateway through omppLlmConfig (env-read per call). */
+export function defaultCodegenDeps(): CodegenDeps {
+	return {
+		chat: (system, user) => chatCompletion(omppLlmConfig(), { system, user }),
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Prompt templates (repo files, reviewable — never hardcoded here)
+// ---------------------------------------------------------------------------
+
+function loadTemplate(name: string): string {
+	return readFileSync(join(PROMPTS_DIR, name), 'utf8')
+}
+
+/** Replace the template's {{TOKENS}} with the flow's values. */
+export function fillTemplate(template: string, tokens: Record<string, string>): string {
+	return template.replace(/\{\{(\w+)\}\}/g, (m, key: string) => tokens[key] ?? m)
+}
+
+/** The per-language entry-point rules injected into every codegen prompt. */
+export function langRules(lang: PipelineCodegenLang, request: PipelineCodegenRequest): string {
+	const outName = request.outNames[0] || 'output'
+	if (lang === 'py') {
+		return [
+			'- The node is Python; pandas is available as `pd` (json/io are imported too).',
+			'- ONE entry point: `def transform(df): …` — `df` is the input table as a pandas DataFrame',
+			'  (also bound to `__df`).',
+			`- The LAST line of the program must be: output = transform(__df)`,
+			`  (the card collects the variable named \`${outName}\`; if the card names its output`,
+			'  differently below, use that name on this line instead).',
+			'- `transform` returns a pandas DataFrame whose columns are exactly the declared output schema.',
+			'- print() goes to the node\'s log.',
+		].join('\n')
+	}
+	const firstInput = request.inputNames[0] || 'a'
+	return [
+		`- The node is ${lang === 'ts' ? 'TypeScript' : 'JavaScript'}: one entry point`,
+		`  \`export default async function run(inputs: Record<string, string | null>) { … }\`.`,
+		'- `inputs` is the card\'s named inputs: each value is a string (or null). The FIRST input',
+		`  (\`${firstInput}\`) carries the upstream table as CSV text — parse it yourself (a small`,
+		'  helper function in the program is fine) or JSON.parse it when it is JSON.',
+		'- Return the output table as an array of row objects (keys = column names, in order), or',
+		'  a CSV string — not a bare object.',
+	].join('\n')
+}
+
+/** The card's context block: what the node is, what flows in, what was there before. */
+export function buildContext(request: PipelineCodegenRequest): string {
+	const lines: string[] = []
+	lines.push(`Node language: ${request.lang}.`)
+	const inputs = request.inputNames.length ? request.inputNames.join(', ') : '(none)'
+	lines.push(`Input variables: ${inputs} — the first one carries the upstream table when one is wired.`)
+	lines.push(`Output variables: ${request.outNames.join(', ') || 'output'}.`)
+	if (request.inputSchema?.trim()) lines.push(`Declared input schema: ${request.inputSchema.trim()}`)
+	if (request.outputSchema?.trim()) lines.push(`Declared output schema (before this task): ${request.outputSchema.trim()}`)
+	if (request.inputSample?.trim()) {
+		lines.push('Upstream sample (the first input\'s first rows, CSV):')
+		lines.push('```')
+		lines.push(request.inputSample.trim().slice(0, 1500))
+		lines.push('```')
+	}
+	if (request.currentCode?.trim()) {
+		lines.push('Code currently on the card (replace or improve it):')
+		lines.push('```')
+		lines.push(request.currentCode.trim().slice(0, 4000))
+		lines.push('```')
+	}
+	if (request.lastError?.trim()) lines.push(`Last run error on the card: ${request.lastError.trim().slice(0, 500)}`)
+	return lines.join('\n')
+}
+
+// ---------------------------------------------------------------------------
+// The model's JSON reply → a draft
+// ---------------------------------------------------------------------------
+
+/**
+ * Pull one JSON object out of the reply: tolerates a ```json fence and stray
+ * prose around the object (the reply format is enforced, models still decorate).
+ */
+export function parseDraftJson(text: string): CodegenDraft {
+	let candidate = text.trim()
+	const fence = candidate.match(/```(?:json)?\s*([\s\S]*?)```/)
+	if (fence) candidate = fence[1].trim()
+	const start = candidate.indexOf('{')
+	const end = candidate.lastIndexOf('}')
+	if (start < 0 || end <= start) {
+		throw new CodegenParseError('the reply contains no JSON object', text.slice(0, 300))
+	}
+	let parsed: unknown
+	try {
+		parsed = JSON.parse(candidate.slice(start, end + 1))
+	} catch (e) {
+		throw new CodegenParseError(`the reply's JSON did not parse: ${(e as Error).message}`, candidate.slice(start, start + 300))
+	}
+	const obj = parsed as Record<string, unknown>
+	const code = typeof obj.code === 'string' ? obj.code : ''
+	if (!code.trim()) {
+		throw new CodegenParseError('the reply JSON has no "code" string', candidate.slice(start, start + 300))
+	}
+	const lang = normalizeLang(obj.lang, code)
+	return {
+		code,
+		lang,
+		outputSchema: normalizeSchemaText(obj.outputSchema),
+		fixture: typeof obj.fixture === 'string' && obj.fixture.trim() ? obj.fixture.trim() : null,
+	}
+}
+
+function normalizeLang(value: unknown, code: string): PipelineCodegenLang {
+	if (typeof value === 'string') {
+		const v = value.trim().toLowerCase()
+		if (v === 'python') return 'py'
+		if ((PIPELINE_CODEGEN_LANGS as readonly string[]).includes(v)) return v as PipelineCodegenLang
+	}
+	// Unstated: python code has def, ts code has types/type annotations.
+	if (/\bdef\s+\w+\s*\(/.test(code) && !/:\s*(string|number|boolean)\b/.test(code)) return 'py'
+	return 'ts'
+}
+
+/** The declared schema in its card-text form; unusable input → null (the probe bootstraps). */
+function normalizeSchemaText(value: unknown): string | null {
+	if (typeof value === 'string' && value.trim()) return value.trim()
+	if (Array.isArray(value)) {
+		const cols: ColumnSchema[] = value
+			.map((c) => (c && typeof c === 'object' ? (c as { name?: unknown; type?: unknown }) : null))
+			.filter((c): c is { name: unknown; type?: unknown } => !!c && typeof c.name === 'string' && !!c.name.trim())
+			.map((c) => ({
+				name: String(c.name).trim(),
+				type: c.type === 'number' || c.type === 'boolean' ? c.type : ('text' as const),
+			}))
+		if (cols.length) return formatSchemaText(cols)
+	}
+	return null
+}
+
+// ---------------------------------------------------------------------------
+// Scene 1: generate a draft
+// ---------------------------------------------------------------------------
+
+export interface GeneratedDraft {
+	draft: CodegenDraft
+	usage: UsageTotal
+	ms: number
+}
+
+/**
+ * One generation pass: template → gateway → JSON (a malformed reply is retried
+ * ONCE with a stricter reminder, per the PLAN; a second failure is a parse
+ * failure the caller reports as `{ ok: false, phase: 'parse' }`).
+ */
+export async function generateDraft(
+	deps: CodegenDeps,
+	request: PipelineCodegenRequest,
+	config: OmppLlmConfig
+): Promise<GeneratedDraft> {
+	const started = Date.now()
+	const template = loadTemplate('codegen-generate.md')
+	const user = fillTemplate(template, {
+		TASK: request.task.trim(),
+		CONTEXT: buildContext(request),
+		LIBRARY: similarLibraryBlock(request.task, libraryDir()),
+		LANG_RULES: langRules(request.lang, request),
+	})
+
+	let usage = emptyUsage()
+	const attempt = async (reminder: boolean): Promise<CodegenDraft> => {
+		const reply = await deps.chat(undefined, reminder ? `${user}\n\nREMINDER: your previous reply was not a single JSON object. Reply with ONLY the JSON object {"code", "outputSchema", "fixture"} — no fence, no prose.` : user)
+		usage = addUsage(usage, reply.usage)
+		return parseDraftJson(reply.text)
+	}
+
+	let draft: CodegenDraft
+	try {
+		draft = await attempt(false)
+	} catch (e) {
+		if (!(e instanceof CodegenParseError)) throw e
+		draft = await attempt(true) // the one allowed retry
+	}
+	return { draft, usage, ms: Date.now() - started }
+}
+
+// ---------------------------------------------------------------------------
+// The whole flow, as the route answers it
+// ---------------------------------------------------------------------------
+
+/** Validate a codegen request up front: a bad one is a 400, never an LLM call. */
+export function validateCodegenRequest(body: unknown): PipelineCodegenRequest {
+	const request = body as Partial<PipelineCodegenRequest> | null
+	if (!request || typeof request.task !== 'string' || !request.task.trim()) {
+		throw new RequestError('task is required')
+	}
+	const lang = (request.lang ?? 'ts') as PipelineCodegenLang
+	if (!(PIPELINE_CODEGEN_LANGS as readonly string[]).includes(lang)) {
+		throw new RequestError(`lang must be one of ${PIPELINE_CODEGEN_LANGS.join(' / ')}`)
+	}
+	return {
+		task: request.task,
+		lang,
+		inputNames: Array.isArray(request.inputNames) ? request.inputNames.map(String) : [],
+		outNames: Array.isArray(request.outNames) ? request.outNames.map(String) : [],
+		inputSchema: typeof request.inputSchema === 'string' ? request.inputSchema : null,
+		outputSchema: typeof request.outputSchema === 'string' ? request.outputSchema : null,
+		inputSample: typeof request.inputSample === 'string' ? request.inputSample : null,
+		currentCode: typeof request.currentCode === 'string' ? request.currentCode : null,
+		lastError: typeof request.lastError === 'string' ? request.lastError : null,
+	}
+}
+
+/** A bad request (client's fault) — the route maps it to a 400. */
+export class RequestError extends Error {
+	constructor(message: string) {
+		super(message)
+		this.name = 'RequestError'
+	}
+}
+
+/**
+ * The codegen flow end to end (M3a scope: generate; the self-repair loop joins
+ * here with the fixture probe). Never throws for a flow failure — the
+ * structured `{ ok: false, error, phase }` reply IS the failure.
+ */
+export async function handlePipelineCodegen(
+	request: PipelineCodegenRequest,
+	deps: CodegenDeps = defaultCodegenDeps()
+): Promise<PipelineCodegenReply> {
+	const config = omppLlmConfig()
+	try {
+		const { draft, usage, ms } = await generateDraft(deps, request, config)
+		return {
+			ok: true,
+			outcome: 'generated',
+			code: draft.code,
+			lang: draft.lang,
+			outputSchema: draft.outputSchema,
+			fixture: draft.fixture,
+			rounds: 0,
+			usage: { ...usage },
+			ms,
+		}
+	} catch (e) {
+		if (e instanceof CodegenParseError) {
+			return { ok: false, error: `${e.message} (reply started with: ${e.snippet.replace(/\s+/g, ' ').slice(0, 160)}…)`, phase: 'parse' }
+		}
+		return { ok: false, error: (e as Error).message, phase: 'llm' }
+	}
+}

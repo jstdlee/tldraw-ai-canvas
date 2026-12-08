@@ -6,6 +6,7 @@
 import { LlmUsage, takeUsageTrailer } from '../../../shared/llmUsage'
 import { ModelCapability } from '../../../shared/aiConfig'
 import { errorText } from '../../../shared/format/agentError'
+import type { PipelineCodegenReply, PipelineCodegenRequest } from '../../../shared/pipelineCodegen'
 
 
 export interface LlmRequestSettings {
@@ -399,4 +400,18 @@ export function apiExecJs(
 	signal?: AbortSignal
 ): Promise<ExecJsResult> {
 	return postJson<ExecJsResult>('/api/exec/js', params, signal)
+}
+
+// --- Pipeline codegen (M3a): the Code card's AI generate/repair channel -------
+
+/**
+ * Ask the server's codegen channel to turn a task into code + a declared output
+ * schema + a fixture sample (and — once the flow's repair loop is in — to repair
+ * it through fixture failures, ≤3 rounds). Structured reply either way.
+ */
+export function apiPipelineCodegen(
+	params: PipelineCodegenRequest,
+	signal?: AbortSignal
+): Promise<PipelineCodegenReply> {
+	return postJson<PipelineCodegenReply>('/api/pipeline/codegen', params, signal)
 }

@@ -25,11 +25,12 @@ import {
 	type SchemaMismatch,
 } from '../../../../shared/frameSchema'
 import { currentRunSignal } from '../../execution/executionState'
+import { CODEGEN_MAX_REPAIR_ROUNDS, type PipelineCodegenLang } from '../../../../shared/pipelineCodegen'
 import { useState } from 'react'
 import classNames from 'classnames'
 import { T, TldrawUiButton, useEditor, useValue } from 'tldraw'
-import { apiGenerateText } from '../../api/pipelineApi'
-import { extractCode } from '../../codeRunner'
+import { apiGenerateText, apiPipelineCodegen } from '../../api/pipelineApi'
+import { describeCanvasNode } from '../../aiContext'
 import { CodeArea, TextAreaField } from '../../editors/CodeArea'
 import { runCodeLocal, runPythonLocal } from '../../localRunner'
 import { fixtureSampleForNode, upstreamKeyForNode } from '../../schemaGuard'
@@ -97,6 +98,9 @@ export const CodeNode = T.object({
 	showFixture: T.boolean.optional(),
 	/** The user confirmed to carry on the stale results without a rerun (inline button). */
 	carryOn: T.boolean.optional(),
+	// --- M3a (atomic-pipeline): the AI generate channel. ---
+	/** Live AI generation phase, JSON { phase: 'generating' | … }: shown on the card, cleared when the flow ends. */
+	aiRun: T.string.nullable().optional(),
 })
 
 const CODE_HEIGHT_PX = 200
@@ -131,7 +135,8 @@ export class CodeNodeDefinition extends NodeDefinition<CodeNode> {
 	override showsOutput = true
 	// fixtureResult joins the run-result fields: it is an outcome, not a setting, so it must
 	// not take part in the input-hash run cache (ExecutionGraph's cacheHashFor excludes these).
-	resultKeys = ['lastOutputs', 'logs', 'error', 'fixtureResult'] as const
+	// aiRun (M3a) is the same kind of field: a live flow indicator, never a cache key input.
+	resultKeys = ['lastOutputs', 'logs', 'error', 'fixtureResult', 'aiRun'] as const
 	getDefault(): CodeNode {
 		return {
 			type: 'code',
@@ -156,6 +161,7 @@ export class CodeNodeDefinition extends NodeDefinition<CodeNode> {
 			fixtureResult: null,
 			showFixture: false,
 			carryOn: false,
+			aiRun: null,
 		}
 	}
 	override getWidthPx() {
@@ -354,23 +360,30 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 
 	// M2 fixture mini-test: run the card against its (or the upstream's) sample on the local
 	// machine, then compare the result against the declared output schema, column by column.
-	const runFixture = async () => {
+	// M3a: the core takes the node to run (the AI generate flow re-reads the shape after it
+	// lands the generated code — the render closure's `node` is stale by then); the card's
+	// own button reads the CURRENT shape through it.
+	const runFixtureCore = async (target: CodeNode) => {
 		setBusy('Running fixture…')
 		try {
-			const sample = node.fixture?.trim() ? node.fixture.trim() : fixtureSampleForNode(editor, shape.id)
+			const inCount = clampCodeCount(target.inputCount)
+			const outCount = clampCodeCount(target.outputCount)
+			const inNames = codeInputNames(inCount, target.inputNames)
+			const outNames = codeOutputNames(outCount, target.outputNames)
+			const sample = target.fixture?.trim() ? target.fixture.trim() : fixtureSampleForNode(editor, shape.id)
 			if (!sample) {
 				throw new Error('No fixture sample: wire a table upstream (and run it) or paste rows into the fixture box.')
 			}
 			const args: Record<string, string | null> = {}
 			for (let i = 0; i < inCount; i++) args[inNames[i]] = i === 0 ? sample : null
-			const runOptions = { timeoutMs: clampCodeTimeoutSec(node.timeoutSec) * 1000 }
+			const runOptions = { timeoutMs: clampCodeTimeoutSec(target.timeoutSec) * 1000 }
 			const { outputs } =
-				node.lang === 'py'
-					? await runPythonLocal(node.code, args, outNames, runOptions)
-					: await runCodeLocal(node.code, node.lang === 'ts' ? 'ts' : 'js', args, outNames, runOptions)
+				target.lang === 'py'
+					? await runPythonLocal(target.code, args, outNames, runOptions)
+					: await runCodeLocal(target.code, target.lang === 'ts' ? 'ts' : 'js', args, outNames, runOptions)
 			const outText = outputs[outNames[0]] ?? null
 			const actual = inferTableSchema(outText)
-			const declared = parseSchemaText(node.outputSchema)
+			const declared = parseSchemaText(target.outputSchema)
 			let mismatches: SchemaMismatch[] = []
 			let error: string | null = null
 			if (!actual) {
@@ -398,6 +411,14 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 			setBusy(null)
 		}
 	}
+	const readNode = (): CodeNode | null => {
+		const fresh = editor.getShape(shape.id)
+		return fresh && editor.isShapeOfType<NodeShape>(fresh, 'node') ? ((fresh.props.node as unknown) as CodeNode) : null
+	}
+	const runFixture = () => {
+		const target = readNode() ?? node
+		void runFixtureCore(target)
+	}
 
 	// The structured fixture outcome, parsed for display.
 	let fixture: { ok: boolean; mismatches?: SchemaMismatch[]; error?: string } | null = null
@@ -406,6 +427,18 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 			fixture = JSON.parse(node.fixtureResult) as { ok: boolean; mismatches?: SchemaMismatch[]; error?: string }
 		} catch {
 			fixture = { ok: false, error: 'unreadable fixture result' }
+		}
+	}
+
+	// M3a: the live AI generation phase (survives the card scrolling out of view; the flow
+	// itself clears it when it lands or fails).
+	let aiRunLabel: string | null = null
+	if (node.aiRun) {
+		try {
+			const aiRun = JSON.parse(node.aiRun) as { phase?: string }
+			aiRunLabel = aiRun.phase === 'generating' ? 'AI generating…' : aiRun.phase ? `AI ${aiRun.phase}…` : 'AI…'
+		} catch {
+			aiRunLabel = 'AI…'
 		}
 	}
 
@@ -421,33 +454,60 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 		set({ outputNames: next })
 	}
 
-	const aiWrite = async () => {
-		if (!node.request.trim()) return
-		setBusy('Writing code…')
+	// M3a: the AI button's real channel. One sentence in → the server builds the prompt from
+	// a repo template (task + the card's upstream schema context + similar library items),
+	// the model answers { code, outputSchema, fixture }, and the flow repairs itself through
+	// fixture failures server-side (≤3 rounds). The card shows a live phase (aiRun), never
+	// blocks the canvas, and lands the result as a fresh draft — then the M2 fixture
+	// mini-test runs automatically: pass → verified; 3 exhausted rounds → the card stays a
+	// draft with the LAST mismatch shown for a human.
+	const aiGenerate = async () => {
+		if (!node.request.trim() || node.aiRun) return
+		set({ aiRun: JSON.stringify({ phase: 'generating' }), error: null }, false)
 		try {
-			const python = node.lang === 'py'
-			const { text } = await apiGenerateText({
-				system: python
-					? 'You write Python for a node in a visual workflow. ' +
-						`Read strings from inputs["${inNames.join('"], inputs["')}"]. ` +
-						`Assign ${outNames.join(', ')}. ` +
-						'print() is the log. No imports. Return only the code in one ```py block.'
-					: 'You write one self-contained TypeScript function for a node in a visual workflow. ' +
-						`Signature: export default async function run({ ${inNames.join(', ')} }: Record<string, string>) . ` +
-						'Inputs are strings (may be null; images are URLs or data URLs; JSON arrives as text). ' +
-						(outCount > 1
-							? `Return an object with keys ${outNames.join(', ')}. `
-							: 'Return one value (string, number or JSON-serialisable object). ') +
-						'No imports. fetch() is available. Return only the code in one ```ts block.',
-				prompt: `Task: ${node.request}\n\nCurrent code (change it as needed):\n${node.code}`,
-				input: undefined,
-				temperature: 0.2,
+			// The card's upstream schema context (aiContext's existing gathering + the wired
+			// first input's first rows as the fixture seed).
+			const ctx = describeCanvasNode(editor, shape)
+			const firstSample = Object.values(ctx.inputSamples)[0]
+			const sample = fixtureSampleForNode(editor, shape.id, 8) ?? (firstSample == null ? null : String(firstSample))
+			const result = await apiPipelineCodegen({
+				task: node.request,
+				lang: node.lang as PipelineCodegenLang,
+				inputNames: inNames,
+				outNames,
+				inputSchema: node.inputSchema,
+				outputSchema: node.outputSchema,
+				inputSample: sample,
+				currentCode: node.code,
+				lastError: ctx.error ?? null,
 			})
-			setContract({ code: extractCode(text), lang: python ? 'py' : 'ts' })
+			if (!result.ok) {
+				set({ error: `AI generation failed (${result.phase}): ${result.error}`, aiRun: null }, false)
+				return
+			}
+			// Land the generated contract: a fresh draft (ghost), schema version bumped,
+			// carry-on forgotten — exactly a hand edit's effect, then the automatic fixture run.
+			setContract({
+				code: result.code,
+				lang: result.lang,
+				outputSchema: result.outputSchema,
+				fixture: result.fixture,
+			})
+			const fresh = readNode()
+			if (fresh) await runFixtureCore(fresh)
+			if (result.outcome === 'exhausted') {
+				set(
+					{
+						error: `AI could not pass the fixture within ${CODEGEN_MAX_REPAIR_ROUNDS} repair rounds — the last mismatch is on the card; fix it by hand`,
+						aiRun: null,
+					},
+					false
+				)
+			} else {
+				set({ aiRun: null }, false)
+			}
 		} catch (e) {
-			set({ error: (e as Error).message }, false)
-		} finally {
-			setBusy(null)
+			set({ error: (e as Error).message, aiRun: null }, false)
 		}
 	}
 
@@ -576,8 +636,13 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 						onChange={(request) => set({ request }, false)}
 					/>
 					<div className="CodeNode-aiButtons">
-						<TldrawUiButton type="primary" disabled={!!busy || !node.request.trim()} onPointerDown={stopEvent} onClick={aiWrite}>
-							Write code
+						<TldrawUiButton
+							type="primary"
+							disabled={!!busy || !!node.aiRun || !node.request.trim()}
+							onPointerDown={stopEvent}
+							onClick={aiGenerate}
+						>
+							Generate
 						</TldrawUiButton>
 						<TldrawUiButton type="normal" disabled={!!busy} onPointerDown={stopEvent} onClick={aiExplain}>
 							Explain
@@ -631,6 +696,7 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 					/>
 				)}
 				{busy && <span className="NodeStatus">{busy}</span>}
+				{aiRunLabel && <span className="NodeStatus">{aiRunLabel}</span>}
 			</NodeRow>
 			{node.showFixture && (
 				<div className="NodeField-block" style={{ height: FIXTURE_HEIGHT_PX }}>
