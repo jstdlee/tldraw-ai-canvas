@@ -31,6 +31,7 @@ import {
 	type PipelineLibraryDeriveRequest,
 } from '../shared/pipelineCodegen'
 import { findEntry, libraryDir, loadLibraryEntries, nextDerivedVersion, saveEntry, similarLibraryBlock } from './codeLibrary'
+import { recordUsageIntoLibraryDir, taskEventKey, usageDedupFingerprint } from './codeLibraryUsage'
 import { defaultFixtureProbe, type FixtureProbe, type FixtureProbeResult } from './fixtureProbe'
 import {
 	addUsage,
@@ -277,6 +278,7 @@ export function validateCodegenRequest(body: unknown): PipelineCodegenRequest {
 		lastError: typeof request.lastError === 'string' ? request.lastError : null,
 		seedCode: typeof request.seedCode === 'string' ? request.seedCode : null,
 		seedFixture: typeof request.seedFixture === 'string' ? request.seedFixture : null,
+		nodeId: typeof request.nodeId === 'string' ? request.nodeId : null,
 	}
 }
 
@@ -309,6 +311,7 @@ export function validateLibraryDeriveRequest(body: unknown): PipelineLibraryDeri
 		inputSample: typeof request.inputSample === 'string' ? request.inputSample : null,
 		currentCode: typeof request.currentCode === 'string' ? request.currentCode : null,
 		lastError: typeof request.lastError === 'string' ? request.lastError : null,
+		nodeId: typeof request.nodeId === 'string' ? request.nodeId : null,
 	}
 }
 
@@ -397,10 +400,32 @@ export async function handlePipelineCodegen(
 			draft = gen.draft
 			usage = gen.usage
 		}
-		return await verifyAndRepair({ request, draft, usage, started, deps, config, probe })
+		return await recordIfVerified(request, await verifyAndRepair({ request, draft, usage, started, deps, config, probe }))
 	} catch (e) {
 		return structuredCodegenFailure(e)
 	}
+}
+
+/**
+ * M4 (promotion): a VERIFIED flow registers one usage event into the library's
+ * usage record — the PLAN's "every verified codegen counts one use". A fresh
+ * codegen is keyed by the task's fingerprint (it counts toward entries whose own
+ * task fingerprints the same); the dedup fingerprint (card + landed code) makes
+ * re-verifying the same card on the same code a no-op. Best effort: a failed
+ * write never fails the flow.
+ */
+function recordIfVerified(
+	request: PipelineCodegenRequest,
+	reply: PipelineCodegenReply
+): PipelineCodegenReply {
+	if (reply.ok && reply.outcome === 'verified') {
+		recordUsageIntoLibraryDir(libraryDir(), {
+			key: taskEventKey(request.task),
+			at: new Date().toISOString(),
+			dedup: usageDedupFingerprint(request.nodeId, reply.code),
+		})
+	}
+	return reply
 }
 
 /** The flow's failure shape: a parse failure names its phase, everything else is llm. */
@@ -564,6 +589,13 @@ export async function handlePipelineLibraryDerive(
 			// program is never written into the version chain.
 			return { ...verdict, derivedFrom: `${source.name} v${source.version ?? 1}` }
 		}
+		// M4 (promotion): the derive USED the source entry — count one verified use on
+		// it (the same card + same adapted code does not count twice).
+		recordUsageIntoLibraryDir(libraryDir(), {
+			key: source.id ?? `${source.name}.v${source.version ?? 1}`,
+			at: new Date().toISOString(),
+			dedup: usageDedupFingerprint(request.nodeId, verdict.code),
+		})
 		const version = nextDerivedVersion(entries, source.name)
 		const entry = {
 			name: source.name,

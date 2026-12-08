@@ -29,8 +29,14 @@ import { CODEGEN_MAX_REPAIR_ROUNDS, type PipelineCodegenLang } from '../../../..
 import { useState } from 'react'
 import classNames from 'classnames'
 import { T, TldrawUiButton, useEditor, useValue } from 'tldraw'
-import { apiGenerateText, apiPipelineCodegen, apiPipelineLibraryDerive, apiPipelineLibraryList } from '../../api/pipelineApi'
-import type { PipelineLibraryListItem } from '../../../../shared/pipelineCodegen'
+import {
+	apiGenerateText,
+	apiPipelineCodegen,
+	apiPipelineLibraryDerive,
+	apiPipelineLibraryList,
+	apiPipelineLibraryNominate,
+} from '../../api/pipelineApi'
+import type { PipelineLibraryList, PipelineLibraryListItem } from '../../../../shared/pipelineCodegen'
 import { describeCanvasNode } from '../../aiContext'
 import { CodeArea, TextAreaField } from '../../editors/CodeArea'
 import { runCodeLocal, runPythonLocal } from '../../localRunner'
@@ -107,6 +113,10 @@ export const CodeNode = T.object({
 	showLibrary: T.boolean.optional(),
 	/** Where the card's code came from, e.g. "add-total-column v2" (the library version chain). */
 	derivedFrom: T.string.nullable().optional(),
+	// --- M4 (promotion): how many nomination rows the library block currently shows
+	// (the card's height budget is fixed-px; the fetch result is not a shape prop, so
+	// the row count is cached here exactly the way showLibrary/derivedFrom are). ---
+	promoRows: T.number.optional(),
 })
 
 const CODE_HEIGHT_PX = 200
@@ -114,6 +124,20 @@ const AI_HEIGHT_PX = 120
 // M3b: the library picker row (one select + one button) and the derived-from line.
 const LIBRARY_ROW_PX = 40
 const DERIVED_ROW_PX = 22
+// M4: the promotion-nomination area at the top of the library block (a title line
+// + one row per nominated entry, shown only when nominations exist).
+const PROMO_TITLE_PX = 18
+const PROMO_ROW_PX = 24
+/** The promotion area's pixel height for a given nomination-row count (0 rows → 0px). */
+function promoHeightPx(rows: number): number {
+	return rows > 0 ? PROMO_TITLE_PX + rows * PROMO_ROW_PX + 4 : 0
+}
+/** "v1 → v3" for a chain, "v2" alone for an original (the nomination row's chain text). */
+function versionChainText(entry: PipelineLibraryListItem, all: PipelineLibraryListItem[]): string {
+	const family = all.filter((e) => e.name === entry.name).map((e) => e.version)
+	const min = family.length ? Math.min(...family) : entry.version
+	return min < entry.version ? `v${min} → v${entry.version}` : `v${entry.version}`
+}
 const RESULT_HEIGHT_PX = 100
 // M2 fixture section: the sample textarea, and the box that shows the structured result.
 const FIXTURE_HEIGHT_PX = 72
@@ -173,6 +197,7 @@ export class CodeNodeDefinition extends NodeDefinition<CodeNode> {
 			aiRun: null,
 			showLibrary: false,
 			derivedFrom: null,
+			promoRows: 0,
 		}
 	}
 	override getWidthPx() {
@@ -196,7 +221,12 @@ export class CodeNodeDefinition extends NodeDefinition<CodeNode> {
 			getNodeRowHeightPx(shape.props.fontSize) * (portRows + 7 + fixtureRows) +
 			CODE_HEIGHT_PX +
 			// M3b: the open library row and the derived-from line add their own heights.
-			(node.showAI ? AI_HEIGHT_PX + (node.showLibrary ? LIBRARY_ROW_PX : 0) + (node.derivedFrom ? DERIVED_ROW_PX : 0) : 0) +
+			// M4: the promotion-nomination area (only when it has something to show) too.
+			(node.showAI
+				? AI_HEIGHT_PX +
+					(node.showLibrary ? LIBRARY_ROW_PX + promoHeightPx(node.promoRows ?? 0) : 0) +
+					(node.derivedFrom ? DERIVED_ROW_PX : 0)
+				: 0) +
 			(node.showFixture ? FIXTURE_HEIGHT_PX : 0) +
 			(node.fixtureResult ? FIXTURE_RESULT_HEIGHT_PX : 0) +
 			RESULT_HEIGHT_PX
@@ -501,6 +531,7 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 				inputSample: sample,
 				currentCode: node.code,
 				lastError: ctx.error ?? null,
+				nodeId: shape.id,
 			})
 			if (!result.ok) {
 				set({ error: `AI generation failed (${result.phase}): ${result.error}`, aiRun: null }, false)
@@ -538,15 +569,44 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 	// generation + fixture + ≤3 repair flow, and a passing adaptation lands as a NEW
 	// library entry (version+1, parentId → the old entry, which stays untouched).
 	// The card remembers the provenance ("derived from <name> v2") on the card.
-	const [libraryList, setLibraryList] = useState<PipelineLibraryListItem[] | null>(null)
+	// M4: the same fetch drives the promotion-nomination area (uses ≥ threshold).
+	const [libraryData, setLibraryData] = useState<PipelineLibraryList | null>(null)
+	const libraryList = libraryData?.entries ?? null
+	const promoThreshold = libraryData?.promotionThreshold ?? 3
+	const nominations = (libraryList ?? [])
+		.filter((item) => (item.uses ?? 0) >= promoThreshold)
+		.sort((a, b) => (b.uses ?? 0) - (a.uses ?? 0) || a.name.localeCompare(b.name))
 	const [librarySource, setLibrarySource] = useState('')
 	const toggleLibrary = () => {
 		const next = !node.showLibrary
 		set({ showLibrary: next }, false)
-		if (next && libraryList === null) {
+		if (next && libraryData === null) {
 			void apiPipelineLibraryList()
-				.then((data) => setLibraryList(data.entries))
+				.then((data) => {
+					setLibraryData(data)
+					// The nomination area's row count is part of the card's fixed-px height
+					// budget (getBodyHeightPx), so the count is cached on the node (M4).
+					const threshold = data.promotionThreshold ?? 3
+					const promoRows = data.entries.filter((item) => (item.uses ?? 0) >= threshold).length
+					set({ promoRows }, false)
+				})
 				.catch((e) => set({ error: (e as Error).message }, false))
+		}
+	}
+	// M4: the nomination's human nod — mark the entry a builtin candidate (the real
+	// builtin promotion is the manual follow-up the PLAN assigns to a person).
+	const markCandidate = async (id: string) => {
+		try {
+			const result = await apiPipelineLibraryNominate(id)
+			if (!result.ok) {
+				set({ error: result.error ?? 'nomination failed' }, false)
+				return
+			}
+			setLibraryData((data) =>
+				data ? { ...data, entries: data.entries.map((item) => (item.id === id ? { ...item, builtinCandidate: true } : item)) } : data
+			)
+		} catch (e) {
+			set({ error: (e as Error).message }, false)
 		}
 	}
 	const aiDerive = async () => {
@@ -570,6 +630,7 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 				inputSample: sample,
 				currentCode: node.code,
 				lastError: ctx.error ?? null,
+				nodeId: shape.id,
 			})
 			if (!result.ok) {
 				set({ error: `AI derive failed (${result.phase}): ${result.error}`, aiRun: null }, false)
@@ -723,9 +784,10 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 						// provenance line — getBodyHeightPx reserves their space on the card,
 						// but a fixed AI_HEIGHT_PX here clipped .CodeNode-derived to 1px
 						// (invisible under the rows painted after this block).
+						// M4: the promotion-nomination area (when it has rows) grows it too.
 						height:
 							AI_HEIGHT_PX +
-							(node.showLibrary ? LIBRARY_ROW_PX : 0) +
+							(node.showLibrary ? LIBRARY_ROW_PX + promoHeightPx(nominations.length) : 0) +
 							(node.derivedFrom ? DERIVED_ROW_PX : 0),
 					}}
 				>
@@ -758,6 +820,32 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 						</TldrawUiButton>
 						{busy && <span className="NodeStatus">{busy}</span>}
 					</div>
+					{node.showLibrary && nominations.length > 0 && (
+						// M4: the promotion-nomination area — the library panel's top section,
+						// data-driven by the usage record (verified uses ≥ the server's threshold).
+						<div className="CodeNode-promo">
+							<div className="CodeNode-promoTitle">
+								Promotion nominations (used ≥ {promoThreshold}×)
+							</div>
+							{nominations.map((item) => (
+								<div key={item.id} className="CodeNode-promoRow" title={`${item.uses ?? 0} verified uses on record`}>
+									<span className="CodeNode-promoName">
+										{item.name} · {versionChainText(item, libraryList ?? [])}
+									</span>
+									<span className="CodeNode-promoUses">{item.uses ?? 0}×</span>
+									{item.builtinCandidate ? (
+										<span className="CodeNode-promoMark" title="Marked for the manual builtin promotion follow-up">
+											builtin candidate
+										</span>
+									) : (
+										<TldrawUiButton type="normal" onPointerDown={stopEvent} onClick={() => void markCandidate(item.id)}>
+											Mark builtin candidate
+										</TldrawUiButton>
+									)}
+								</div>
+							))}
+						</div>
+					)}
 					{node.showLibrary && (
 						<div className="CodeNode-libRow">
 							<NodeSelect

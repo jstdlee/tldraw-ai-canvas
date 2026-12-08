@@ -22,6 +22,7 @@ import {
 } from '../server/pipelineCodegen'
 import { defaultFixtureProbe, judgeFixtureOutput, type FixtureProbe, type FixtureProbeResult } from '../server/fixtureProbe'
 import { libraryDir, loadLibraryEntries, saveEntry, type CodeLibraryEntry } from '../server/codeLibrary'
+import { loadUsageRecord, taskEventKey, usageCountForEntry, usageDedupFingerprint } from '../server/codeLibraryUsage'
 import type { ChatCompletionReply, ChatUsage } from '../server/omppLlm'
 import type { PipelineCodegenRequest, PipelineLibraryDeriveRequest } from '../shared/pipelineCodegen'
 import { readdirSync } from 'node:fs'
@@ -458,5 +459,50 @@ describe('handlePipelineLibraryDerive (scene 4: adapt a library item, grow the c
 		expect(second.ok && second.library?.version).toBe(3)
 		expect(second.ok && second.library?.parentId).toBe('add-total-column.v2')
 		expect(loadEntries()).toHaveLength(3)
+	})
+})
+
+describe('M4 usage record (promotion): a verified flow counts one use', () => {
+	beforeEach(() => {
+		process.env.OMPP_LIBRARY_DIR = mkdtempSync(join(tmpdir(), 'pipeline-usage-case-'))
+	})
+
+	it('a verified codegen registers one task-fingerprint event; the same card + code again does not count twice', async () => {
+		const reply = await handlePipelineCodegen({ ...REQUEST, nodeId: 'shape:card-1' }, scriptedChat([GOOD_JSON]))
+		expect(reply.ok && reply.outcome).toBe('verified')
+		let record = loadUsageRecord(libraryDir())
+		expect(record.events).toHaveLength(1)
+		expect(record.events[0].key).toBe(taskEventKey(REQUEST.task))
+		expect(record.events[0].dedup).toBe(usageDedupFingerprint('shape:card-1', (reply as { code: string }).code))
+		// The same card re-verifying the same code: deduped, still one event.
+		await handlePipelineCodegen({ ...REQUEST, nodeId: 'shape:card-1' }, scriptedChat([GOOD_JSON]))
+		record = loadUsageRecord(libraryDir())
+		expect(record.events).toHaveLength(1)
+		// A different card running the same code counts.
+		await handlePipelineCodegen({ ...REQUEST, nodeId: 'shape:card-2' }, scriptedChat([GOOD_JSON]))
+		expect(loadUsageRecord(libraryDir()).events).toHaveLength(2)
+	})
+
+	it('an exhausted flow (never verified) records nothing', async () => {
+		const reply = await handlePipelineCodegen(
+			REQUEST,
+			scriptedChat([GOOD_JSON, GOOD_JSON, GOOD_JSON, GOOD_JSON, GOOD_JSON]),
+			scriptedProbe([{ ...MISSING_TOTAL }, { ...MISSING_TOTAL }, { ...MISSING_TOTAL }, { ...MISSING_TOTAL }])
+		)
+		expect(reply.ok && reply.outcome).toBe('exhausted')
+		expect(loadUsageRecord(libraryDir()).events).toEqual([])
+	})
+
+	it('a derived adaptation counts one use on the SOURCE entry (by id)', async () => {
+		writeLibrary([LIB_ITEM])
+		const reply = await handlePipelineLibraryDerive({ ...DERIVE_REQUEST, nodeId: 'shape:card-9' }, scriptedChat([DERIVED_JSON]))
+		expect(reply.ok && reply.outcome).toBe('verified')
+		const record = loadUsageRecord(libraryDir())
+		expect(record.events).toHaveLength(1)
+		expect(record.events[0].key).toBe('add-total-column.v1')
+		expect(record.events[0].dedup).toBe(usageDedupFingerprint('shape:card-9', (reply as { code: string }).code))
+		// The count is what the promotion nomination reads: the source entry is at 1 use.
+		const entries = loadLibraryEntries(libraryDir())
+		expect(usageCountForEntry(record, entries[0])).toBe(1)
 	})
 })

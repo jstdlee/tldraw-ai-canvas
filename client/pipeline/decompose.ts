@@ -229,6 +229,7 @@ async function verifyCodeCard(
 			currentCode: node.code ?? null,
 			seedCode: node.code ?? null,
 			seedFixture: node.fixture ?? null,
+			nodeId: id,
 		})
 		if (!reply.ok) {
 			patchNode(editor, id, (n) => ({

@@ -2410,6 +2410,58 @@ body {
 	text-overflow: ellipsis;
 }
 
+/* M4: the promotion-nomination area (the library panel's top section) */
+.CodeNode-promo {
+	margin-top: 2px;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.CodeNode-promoTitle {
+	font-size: 0.7em;
+	font-weight: 600;
+	color: var(--tl-color-text-3);
+	text-transform: uppercase;
+	letter-spacing: 0.03em;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.CodeNode-promoRow {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+
+	.CodeNode-promoName {
+		flex: 1 1 auto;
+		min-width: 0;
+		font-size: 0.74em;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.CodeNode-promoUses {
+		flex: 0 0 auto;
+		font-size: 0.72em;
+		font-weight: 600;
+		color: var(--tl-color-text-1);
+	}
+
+	.CodeNode-promoMark {
+		flex: 0 0 auto;
+		font-size: 0.68em;
+		font-weight: 600;
+		color: var(--tl-color-text-3);
+		padding: 1px 6px;
+		border: 1px solid var(--tl-color-divider);
+		border-radius: 6px;
+	}
+}
+
 /* M2: three-state badge (ghost / verified / stale), version, fixture section */
 
 .CodeNode-statusRow {

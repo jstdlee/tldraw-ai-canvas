@@ -11,6 +11,7 @@ import type {
 	PipelineCodegenRequest,
 	PipelineLibraryDeriveReply,
 	PipelineLibraryDeriveRequest,
+	PipelineLibraryList,
 	PipelineLibraryListItem,
 } from '../../../shared/pipelineCodegen'
 import type { DecomposeReply, DecomposeRequest } from '../../../shared/pipelineDecompose'
@@ -432,11 +433,11 @@ export function apiPipelineDecompose(params: DecomposeRequest, signal?: AbortSig
 
 // --- Pipeline library (M3b, scene 4): the picker list + the derive flow --------
 
-/** The library entries the Code card's "derive from library" picker lists. */
-export async function apiPipelineLibraryList(): Promise<{ entries: PipelineLibraryListItem[] }> {
+/** The library entries the Code card's "derive from library" picker lists (M4: + promotion fields). */
+export async function apiPipelineLibraryList(): Promise<PipelineLibraryList> {
 	const response = await fetch('/api/pipeline/library')
 	if (!response.ok) throw new Error(response.statusText)
-	return (await response.json()) as { entries: PipelineLibraryListItem[] }
+	return (await response.json()) as PipelineLibraryList
 }
 
 /** Derive a library item into a new code draft + a new version-chain entry. */
@@ -445,4 +446,16 @@ export function apiPipelineLibraryDerive(
 	signal?: AbortSignal
 ): Promise<PipelineLibraryDeriveReply> {
 	return postJson<PipelineLibraryDeriveReply>('/api/pipeline/library/derive', params, signal)
+}
+
+// --- Pipeline library promotion (M4): the nomination's human nod ---------------
+
+/** Mark a library entry a builtin candidate (the real promotion stays a human follow-up). */
+export async function apiPipelineLibraryNominate(id: string): Promise<{ ok: boolean; file?: string; error?: string }> {
+	const response = await fetch('/api/pipeline/library/nominate', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ id }),
+	})
+	return (await response.json()) as { ok: boolean; file?: string; error?: string }
 }

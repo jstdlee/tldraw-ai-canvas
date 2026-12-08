@@ -38,6 +38,9 @@ export interface PipelineCodegenRequest {
 	seedCode?: string | null
 	/** The seeded draft's own fixture proposal (used only when nothing is wired upstream). */
 	seedFixture?: string | null
+	// --- M4 (promotion): the card that owns this flow — the usage record's dedup
+	// fingerprint is "same card + same code does not count twice". ---
+	nodeId?: string | null
 }
 
 /** Token usage accumulated across the flow's LLM calls. */
@@ -105,6 +108,8 @@ export interface PipelineLibraryDeriveRequest {
 	inputSample?: string | null
 	currentCode?: string | null
 	lastError?: string | null
+	/** The card that owns this flow (the usage record's dedup fingerprint; M4). */
+	nodeId?: string | null
 }
 
 /** The new library entry a successful derive wrote (the version chain's link). */
@@ -134,4 +139,15 @@ export interface PipelineLibraryListItem {
 	parentId: string | null
 	description?: string
 	outputSchema?: string | null
+	// --- M4 (promotion): the data-driven nomination fields -----------------------
+	/** How many verified uses this entry has on record (direct derives + same-task codegens). */
+	uses?: number
+	/** A human already marked this entry a builtin candidate (the nomination's checkbox state). */
+	builtinCandidate?: boolean
+}
+
+/** The whole GET /api/pipeline/library payload (M4 adds the promotion threshold). */
+export interface PipelineLibraryList {
+	promotionThreshold?: number
+	entries: PipelineLibraryListItem[]
 }

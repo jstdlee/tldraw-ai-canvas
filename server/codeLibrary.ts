@@ -33,6 +33,8 @@ export interface CodeLibraryEntry {
 	fixture?: string | null
 	/** The one-sentence task the entry was created for. */
 	task?: string | null
+	// --- M4 (promotion): the human's builtin-candidate mark (the nomination button writes it). ---
+	builtinCandidate?: boolean
 }
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')

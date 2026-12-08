@@ -28,6 +28,7 @@ import { stopExecProcesses, warmUpExecProcesses } from './execProcesses'
 import { handlePipelineCodegen, handlePipelineLibraryDerive, RequestError, validateCodegenRequest, validateLibraryDeriveRequest } from './pipelineCodegen'
 import { handlePipelineDecompose, validateDecomposeRequest } from './pipelineDecompose'
 import { libraryDir, loadLibraryEntries } from './codeLibrary'
+import { loadUsageRecord, markEntryBuiltinCandidate, PROMOTION_THRESHOLD, usageCountForEntry } from './codeLibraryUsage'
 import { SearchOptions, SearchProviderId } from '../shared/search'
 import { runSearch } from './search'
 import { loadSearchConfig, saveSearchConfig, SearchConfig } from './searchConfig'
@@ -227,7 +228,11 @@ app.get('/api/pipeline/library', (c) => {
 		// Newest version first within a family, families alphabetical by name.
 		return a.name.localeCompare(b.name) || (b.version ?? 1) - (a.version ?? 1)
 	})
+	// M4 (promotion): the usage record rides along — the picker's nomination area is
+	// data-driven by these two fields (verified-use counts + the human's builtin mark).
+	const usage = loadUsageRecord(libraryDir())
 	return c.json({
+		promotionThreshold: PROMOTION_THRESHOLD,
 		entries: entries.map((e) => ({
 			id: e.id,
 			name: e.name,
@@ -236,8 +241,22 @@ app.get('/api/pipeline/library', (c) => {
 			parentId: e.parentId,
 			description: e.description,
 			outputSchema: e.outputSchema,
+			uses: usageCountForEntry(usage, e),
+			builtinCandidate: e.builtinCandidate === true,
 		})),
 	})
+})
+
+// M4 (promotion): the human nod. Marking a builtin candidate writes the flag into
+// the entry's own file — the real builtin promotion stays the manual follow-up the
+// PLAN assigns to a person.
+app.post('/api/pipeline/library/nominate', async (c) => {
+	const body = (await c.req.json().catch(() => null)) as { id?: unknown } | null
+	const id = typeof body?.id === 'string' ? body.id.trim() : ''
+	if (!id) return c.json({ ok: false, error: 'id (the library entry to mark) is required' }, 400)
+	const file = markEntryBuiltinCandidate(libraryDir(), id)
+	if (!file) return c.json({ ok: false, error: `no library entry "${id}"` }, 404)
+	return c.json({ ok: true, file })
 })
 
 app.post('/api/pipeline/library/derive', async (c) => {

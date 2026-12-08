@@ -12,7 +12,7 @@ process.env.API_PORT = '8797'
 const { app } = await import('../server/index')
 // Seed one library entry (the version chain the derive route needs to exist).
 const { saveEntry, libraryDir, normalizeEntry } = await import('../server/codeLibrary')
-saveEntry(libraryDir(), normalizeEntry({ id: 'add-total-column.v1', name: 'add-total-column', lang: 'py', code: 'output = __df', version: 1, parentId: null }))
+saveEntry(libraryDir(), normalizeEntry({ id: 'SEED_ID', name: 'add-total-column', lang: 'py', code: 'output = __df', version: 1, parentId: null }))
 
 async function call(path: string, body?: unknown, method = 'POST'): Promise<{ status: number; data: any }> {
 	const response = await app.request(path, {
@@ -46,20 +46,35 @@ describe('POST /api/pipeline/decompose', () => {
 })
 
 describe('GET /api/pipeline/library', () => {
-	it('lists entries with their chain fields', async () => {
+	it('lists entries with their chain fields (M4: + usage count and the builtin-candidate flag)', async () => {
 		const { status, data } = await call('/api/pipeline/library', undefined, 'GET')
 		expect(status).toBe(200)
+		expect(data.promotionThreshold).toBe(3)
 		expect(data.entries).toEqual([
 			{
-				id: 'add-total-column.v1',
+				id: 'SEED_ID',
 				name: 'add-total-column',
 				lang: 'py',
 				version: 1,
 				parentId: null,
 				description: undefined,
 				outputSchema: undefined,
+				uses: 0,
+				builtinCandidate: false,
 			},
 		])
+	})
+
+	it('a nomination marks the entry file in place and the flag shows in the list', async () => {
+		const nominated = await call('/api/pipeline/library/nominate', { id: 'SEED_ID' })
+		expect(nominated.status).toBe(200)
+		expect(nominated.data).toMatchObject({ ok: true, file: 'SEED_ID.json' })
+		const { data } = await call('/api/pipeline/library', undefined, 'GET')
+		expect(data.entries[0]).toMatchObject({ builtinCandidate: true })
+		// A second marking is idempotent; an unknown id is a clean miss.
+		expect(await call('/api/pipeline/library/nominate', { id: 'SEED_ID' })).toMatchObject({ status: 200, data: { ok: true } })
+		expect(await call('/api/pipeline/library/nominate', { id: 'nope' })).toMatchObject({ status: 404, data: { ok: false } })
+		expect(await call('/api/pipeline/library/nominate', {})).toMatchObject({ status: 400, data: { ok: false } })
 	})
 })
 
