@@ -61,15 +61,34 @@ class PythonWorkerManager {
 
 	run(request: PythonWorkerRequest, timeoutMs = EXEC_TIMEOUT_MS): Promise<PythonWorkerReply> {
 		const next = this.queue.then(
-			() => this.once({ cmd: 'run', ...request }, timeoutMs),
-			() => this.once({ cmd: 'run', ...request }, timeoutMs) // a previous failure never blocks the next request
+			() => this.attempt({ cmd: 'run', ...request }, timeoutMs),
+			() => this.attempt({ cmd: 'run', ...request }, timeoutMs) // a previous failure never blocks the next request
 		)
-		this.queue = next
+		this.queue = next.catch(() => {})
 		return next
 	}
 
-	private once(request: PythonWorkerRequest & { cmd: string }, timeoutMs: number): Promise<PythonWorkerReply> {
+	private async attempt(request: PythonWorkerRequest & { cmd: string }, timeoutMs: number): Promise<PythonWorkerReply> {
 		const proc = this.proc && this.proc.exitCode == null && !this.proc.killed ? this.proc : this.spawn()
+		try {
+			return await this.talk(proc, request, timeoutMs)
+		} catch (error) {
+			// A just-killed worker may still be "current" when the request starts
+			// (its exit event has not been delivered yet): that request must still
+			// succeed — retry once on a guaranteed-fresh process. Timeouts and bad
+			// replies are not retried (the run is genuinely too slow / broken).
+			if (this.isVanished(error)) return this.talk(this.spawn(), request, timeoutMs)
+			throw error
+		}
+	}
+
+	/** "The worker died before/during this request" (not a timeout, not a bad reply). */
+	private isVanished(error: unknown): boolean {
+		const message = (error as Error).message ?? ''
+		return message.includes('exited before replying') || message.includes('not accepting requests')
+	}
+
+	private talk(proc: ChildProcess, request: PythonWorkerRequest & { cmd: string }, timeoutMs: number): Promise<PythonWorkerReply> {
 		return new Promise<PythonWorkerReply>((resolve, reject) => {
 			const wait = this.beginWait(proc, resolve, reject, timeoutMs)
 			proc.stdin!.write(JSON.stringify(request) + '\n', (error) => {
@@ -326,7 +345,30 @@ async function exec(command: string, args: string[], options: { cwd: string; tim
 export const pythonWorker = new PythonWorkerManager()
 export const execd = new ExecdManager()
 
-/** Tear both child processes down: called when the server closes and on signals. */
+/**
+ * Start both child processes up front (called once the server is listening):
+ * the first code-card run then pays no spawn/build cost. Failures are logged,
+ * never thrown — the routes spawn lazily and retry, so a machine without a
+ * venv or Go toolchain still works for the other process.
+ */
+export async function warmUpExecProcesses(): Promise<void> {
+	await Promise.allSettled([
+		pythonWorker
+			.run({ code: '0' })
+			.then(() => console.log('[exec] python worker ready (repo venv)'))
+			.catch((e) => console.error('[exec] python worker not available:', (e as Error).message)),
+		execd
+			.run({ code: 'export function run() { return "ok" }' })
+			.then(() => console.log(`[exec] execd sidecar ready on 127.0.0.1:${EXECD_PORT}`))
+			.catch((e) => console.error('[exec] execd sidecar not available:', (e as Error).message)),
+	])
+}
+
+/**
+ * Tear both child processes down: called when the server closes and on
+ * SIGINT/SIGTERM (see index.ts). The worker gets its graceful `{cmd:"stop"}`,
+ * the sidecar a plain kill; a stuck process is SIGKILLed after a short grace.
+ */
 export async function stopExecProcesses(): Promise<void> {
 	await Promise.allSettled([pythonWorker.stop(), execd.stop()])
 }

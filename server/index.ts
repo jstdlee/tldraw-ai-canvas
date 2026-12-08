@@ -24,6 +24,7 @@ import { DbError, getSchema, normalizeConn, runQuery, testConnection } from './d
 import { DbConn } from '../shared/dbConn'
 import { resolveSecret } from '../shared/secrets'
 import { execJs, execPython, type ExecJsInput, type ExecPythonInput } from './exec'
+import { stopExecProcesses, warmUpExecProcesses } from './execProcesses'
 import { SearchOptions, SearchProviderId } from '../shared/search'
 import { runSearch } from './search'
 import { loadSearchConfig, saveSearchConfig, SearchConfig } from './searchConfig'
@@ -53,7 +54,8 @@ const PORT = Number(process.env.API_PORT ?? 8790)
 const HOST = process.env.HOST ?? '127.0.0.1'
 const PROD = process.env.NODE_ENV === 'production'
 
-const app = new Hono()
+// Exported for tests (vitest drives routes through `app.fetch`).
+export const app = new Hono()
 
 // ---------------------------------------------------------------------------
 // Local-only guard. The server holds API keys and calls URLs from the config,
@@ -714,10 +716,30 @@ export function startServer(port = PORT, hostname = HOST): Promise<number> {
 			} catch {
 				console.log('No chat model configured yet: open "AI providers" in the app.')
 			}
+			// M1 (S6): the exec child processes (python worker + execd sidecar) live
+			// and die with the server — warmed up now, torn down on close/signals.
+			void warmUpExecProcesses()
+			wireExecProcessCleanup(server)
 			resolve(info.port)
 		})
 		server.on('error', reject)
 	})
+}
+
+let execCleanupWired = false
+
+/** Tear the exec child processes down when the server closes or the process ends. */
+function wireExecProcessCleanup(server: ReturnType<typeof serve>) {
+	if (execCleanupWired) return
+	execCleanupWired = true
+	server.on('close', () => {
+		void stopExecProcesses()
+	})
+	for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+		process.on(signal, () => {
+			void stopExecProcesses().finally(() => process.exit(0))
+		})
+	}
 }
 
 // `npm run dev` / `npm start` run this file directly; the desktop app starts it itself.
