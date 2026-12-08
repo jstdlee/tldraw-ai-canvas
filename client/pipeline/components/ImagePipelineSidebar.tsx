@@ -25,6 +25,7 @@ import {
 	IconGroup,
 	IconOutput,
 	IconPicture,
+	IconPlay,
 	IconSidebarCollapse,
 	IconSidebarExpand,
 	IconSparkle,
@@ -40,6 +41,7 @@ import { NEW_NODE_FONT_PX } from '../constants'
 import { $customNodes, addCustomNodeToCanvas, deleteCustomNode, refreshCustomNodes, type CustomNodeMeta } from '../customNodes'
 import { DecomposePicker } from './DecomposePicker'
 import { downloadPipelineJson } from '../pipelineExport'
+import { runFullPipeline } from '../fullRun'
 import { getNodeDefinitions, NodeType } from '../nodes/nodeTypes'
 import { createNodeAt } from '../placeNode'
 
@@ -437,6 +439,12 @@ export function ImagePipelineSidebar({ editor }: { editor: Editor }) {
 						{flyoutsReady && <DecomposePicker editor={editor} />}
 						<UiIconButton
 							className="ImagePipelineSidebar-railButton"
+							icon={<IconPlay />}
+							title="Full run: execute the whole graph on the server (big data never reaches the browser)"
+							onClick={() => void runFullPipeline(editor).catch(() => undefined)}
+						/>
+						<UiIconButton
+							className="ImagePipelineSidebar-railButton"
 							icon={<IconDownload />}
 							title="Export the whole pipeline as *.pipeline.json"
 							onClick={() => downloadPipelineJson(editor)}
@@ -499,6 +507,11 @@ export function ImagePipelineSidebar({ editor }: { editor: Editor }) {
 						<span>Nodes</span>
 						<div className="ImagePipelineSidebar-headerActions">
 							{flyoutsReady && <DecomposePicker editor={editor} />}
+							<UiIconButton
+								icon={<IconPlay />}
+								title="Full run: execute the whole graph on the server (big data never reaches the browser)"
+								onClick={() => void runFullPipeline(editor).catch(() => undefined)}
+							/>
 							<UiIconButton
 								icon={<IconDownload />}
 								title="Export the whole pipeline as *.pipeline.json"

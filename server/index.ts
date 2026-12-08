@@ -27,6 +27,9 @@ import { execJs, execPython, type ExecJsInput, type ExecPythonInput } from './ex
 import { stopExecProcesses, warmUpExecProcesses } from './execProcesses'
 import { handlePipelineCodegen, handlePipelineLibraryDerive, RequestError, validateCodegenRequest, validateLibraryDeriveRequest } from './pipelineCodegen'
 import { handlePipelineDecompose, validateDecomposeRequest } from './pipelineDecompose'
+import { listDataFiles, readDataFilePreview } from './dataFiles'
+import { fullRun } from './fullRun'
+import { validateFullRunRequest } from '../shared/fullRun'
 import { libraryDir, loadLibraryEntries } from './codeLibrary'
 import { loadUsageRecord, markEntryBuiltinCandidate, PROMOTION_THRESHOLD, usageCountForEntry } from './codeLibraryUsage'
 import { SearchOptions, SearchProviderId } from '../shared/search'
@@ -212,6 +215,35 @@ app.post('/api/exec/js', async (c) => {
 app.post('/api/pipeline/codegen', async (c) => {
 	const request = validateCodegenRequest(await c.req.json())
 	return c.json(await handlePipelineCodegen(request))
+})
+
+// --- M5: the declared data directory (read_csv file mode) --------------------
+
+app.get('/api/pipeline/data-files', async (c) => {
+	return c.json({ files: await listDataFiles() })
+})
+
+// The card's daily preview: the file's head, ≤ maxRows rows (10k by default) —
+// exactly the table text the browser always got, never the whole file.
+app.get('/api/pipeline/data-file', async (c) => {
+	const path = c.req.query('path') ?? ''
+	const maxRows = Number(c.req.query('maxRows') ?? '10000')
+	return c.json(await readDataFilePreview(path, Number.isFinite(maxRows) ? maxRows : 10000))
+})
+
+// --- M5: Full run — the whole graph executed on the server -------------------
+
+app.post('/api/pipeline/fullrun', async (c) => {
+	const verdict = validateFullRunRequest(await c.req.json())
+	if (!verdict.ok || !verdict.request) {
+		return c.json({ ok: false, error: `bad graph: ${verdict.problems.join('; ')}`, nodes: [], totalMs: 0, cacheHits: 0 }, 400)
+	}
+	try {
+		return c.json(await fullRun(verdict.request.nodes, verdict.request.edges))
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error)
+		return c.json({ ok: false, error: message, nodes: [], totalMs: 0, cacheHits: 0 }, 400)
+	}
 })
 
 // --- Pipeline decompose (M3b, scene 3): one sentence → a validated node graph --

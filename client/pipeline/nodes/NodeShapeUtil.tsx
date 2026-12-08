@@ -608,6 +608,7 @@ function NodeShapeComponent({ shape }: { shape: NodeShape }) {
 			) : (
 				<NodeRunStatus
 					shape={shape}
+					message={run?.status === 'ok' ? run.message : undefined}
 					running={isBusy || run?.status === 'running'}
 					cards={runningCards}
 					cached={run?.status === 'ok' && run.message === 'cached'}
@@ -625,12 +626,15 @@ function NodeRunStatus({
 	cards,
 	cached,
 	stopped,
+	message,
 }: {
 	shape: NodeShape
 	running: boolean
 	cards?: number | null
 	cached?: boolean
 	stopped?: boolean
+	/** A successful run's own one-line summary (Full run); 'cached' handled above. */
+	message?: string
 }) {
 	const usage = (shape.props.node as { lastUsage?: string | null }).lastUsage
 	const text = running
@@ -641,9 +645,11 @@ function NodeRunStatus({
 			? 'Stopped'
 			: cached
 				? 'cached'
-				: typeof usage === 'string'
-					? usage
-					: ''
+				: message?.trim()
+					? message
+					: typeof usage === 'string'
+						? usage
+						: ''
 	if (!text) return null
 	return <div className="NodeLlmStatus">{text}</div>
 }

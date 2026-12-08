@@ -4,6 +4,7 @@
  */
 
 import { LlmUsage, takeUsageTrailer } from '../../../shared/llmUsage'
+import type { FullRunReply } from '../../../shared/fullRun'
 import { ModelCapability } from '../../../shared/aiConfig'
 import { errorText } from '../../../shared/format/agentError'
 import type {
@@ -446,6 +447,41 @@ export function apiPipelineLibraryDerive(
 	signal?: AbortSignal
 ): Promise<PipelineLibraryDeriveReply> {
 	return postJson<PipelineLibraryDeriveReply>('/api/pipeline/library/derive', params, signal)
+}
+
+// --- M5: Full run (the whole graph on the server) + the declared data dir ----
+
+export function apiPipelineFullRun(
+	graph: { nodes: { id: string; type: string; props: Record<string, unknown> }[]; edges: { from: string; fromPort: string; to: string; toPort: string }[] },
+	signal?: AbortSignal
+): Promise<FullRunReply> {
+	return postJson<FullRunReply>('/api/pipeline/fullrun', graph, signal)
+}
+
+/** A data/ file entry (read_csv file mode's picker list). */
+export interface DataFileEntry {
+	name: string
+	size: number
+	mtimeMs: number
+}
+
+export async function apiPipelineDataFiles(): Promise<{ files: DataFileEntry[] }> {
+	const response = await fetch('/api/pipeline/data-files')
+	if (!response.ok) throw new Error(response.statusText)
+	return (await response.json()) as { files: DataFileEntry[] }
+}
+
+/** The file's head as table text — the ≤10k preview window, never the whole file. */
+export function apiPipelineDataFile(path: string, maxRows = 10000, signal?: AbortSignal): Promise<{ csv: string; rowCount: number; truncated: boolean }> {
+	const query = new URLSearchParams({ path, maxRows: String(maxRows) })
+	return fetchJson(`/api/pipeline/data-file?${query}`, signal) as Promise<{ csv: string; rowCount: number; truncated: boolean }>
+}
+
+async function fetchJson(url: string, signal?: AbortSignal): Promise<unknown> {
+	const response = await fetch(url, { signal })
+	const data = (await response.json()) as { error?: string }
+	if (!response.ok) throw new Error(data.error || response.statusText)
+	return data
 }
 
 // --- Pipeline library promotion (M4): the nomination's human nod ---------------

@@ -20,6 +20,7 @@ import { renderChartPng } from '../../chartExport'
 import { ChartExportRow } from './ChartExportRow'
 import { sleep } from '../../utils/sleep'
 import { getNodeInputPortValues, getWiredSourceTitle, isInputWired } from '../nodePorts'
+import { apiPipelineDataFile, apiPipelineDataFiles, type DataFileEntry } from '../../api/pipelineApi'
 import { NodeShape } from '../NodeShapeUtil'
 import { hiddenFieldKeys } from '../fieldVisibility'
 import { fieldPortId } from '../../../../shared/fieldOverrides'
@@ -103,6 +104,9 @@ export const TableNode = T.object({
 	// New, optional (WP11): pivot's totals checkbox, and unpivot's second multi-column field.
 	totals: T.boolean.optional(),
 	columns2: T.string.optional(),
+	// M5: the read step's third source — a file declared in the server's data/
+	// directory (the card stores the relative path; the preview stays ≤10k rows).
+	dataFile: T.string.optional(),
 })
 
 /** Where DataPipe's rows land, so ports and body height agree. */
@@ -115,7 +119,7 @@ function layout(node: TableNode, dataWired = false) {
 	// the Inline/File source picker is a separate row underneath, only while unwired.
 	if (!dataWired) row++ // source picker row
 	// The file-upload row only renders when the data port is not wired (same condition as the component).
-	const fileRow = !dataWired && node.source === 'file' ? row++ : null
+	const fileRow = !dataWired && (node.source === 'file' || node.source === 'data') ? row++ : null
 	const opRow = row++
 	const paramStart = row
 	row += params.length
@@ -206,7 +210,20 @@ export class TableNodeDefinition extends NodeDefinition<TableNode> {
 			// "No table from <source>" always lands in `node.error` too, like every other
 			// failure here — not just the engine's own generic run-status banner.
 			const dataWired = isInputWired(this.editor, shape.id, 'data')
-			const text = wiredOrOwnText(inputs, 'data', dataWired, node.text, getWiredSourceTitle(this.editor, shape.id, 'data'))
+			// M5: the third source reads a declared data/ file's ≤10k head preview —
+			// the full file only flows in a Full run, which the server executes
+			// directly (server/fullRun.ts), so the browser never sees a big frame.
+			let previewNote = ''
+			let text: string
+			if (!dataWired && node.source === 'data') {
+				const dataFile = (node.dataFile ?? '').trim()
+				if (!dataFile) throw new Error('read_csv: choose a file in data/')
+				const preview = await apiPipelineDataFile(dataFile)
+				text = preview.csv
+				previewNote = ` · data/${dataFile}${preview.truncated ? ` (first ${preview.rowCount.toLocaleString()} rows)` : ''}`
+			} else {
+				text = wiredOrOwnText(inputs, 'data', dataWired, node.text, getWiredSourceTitle(this.editor, shape.id, 'data'))
+			}
 			const job: TableJob = { ...node, extra }
 			const output = runTable(text, job, extra)
 			const rows = output.includes('\n') ? output.split('\n').length - 1 : 0
@@ -214,7 +231,7 @@ export class TableNodeDefinition extends NodeDefinition<TableNode> {
 			updateNode<TableNode>(
 				this.editor,
 				shape,
-				(n) => ({ ...n, error: null, lastOutput: output.slice(0, 200_000), lastInfo: `${rows} row${rows === 1 ? '' : 's'} × ${cols} column${cols === 1 ? '' : 's'}` }),
+				(n) => ({ ...n, error: null, lastOutput: output.slice(0, 200_000), lastInfo: `${rows} row${rows === 1 ? '' : 's'} × ${cols} column${cols === 1 ? '' : 's'}${previewNote}` }),
 				false
 			)
 			return { output }
@@ -227,6 +244,33 @@ export class TableNodeDefinition extends NodeDefinition<TableNode> {
 		return info(shape, node.lastOutput ?? null, inputs)
 	}
 	Component = TableComponent
+}
+
+
+/** The data/ file picker (M5 read_csv file mode): the server's declared directory list. */
+function DataFilePicker({ value, onChange }: { value: string; onChange: (next: string) => void }) {
+	const [files, setFiles] = useState<DataFileEntry[]>([])
+	const [error, setError] = useState('')
+	useEffect(() => {
+		let alive = true
+		apiPipelineDataFiles()
+			.then((r) => alive && setFiles(r.files))
+			.catch((e) => alive && setError((e as Error).message))
+		return () => {
+			alive = false
+		}
+	}, [])
+	return (
+		<>
+			<UiSelect
+				value={value}
+				placeholder={files.length ? 'Choose a file in data/' : 'No .csv/.tsv/.txt files in data/'}
+				options={files.map((f) => ({ value: f.name, label: `${f.name} (${(f.size / 1024).toFixed(0)} KB)` }))}
+				onChange={onChange}
+			/>
+			{error && <span className="NodeRow-disconnected">{error}</span>}
+		</>
+	)
 }
 
 const OP_OPTIONS = TABLE_OPS.filter((spec) => !spec.hidden).map((spec) => ({
@@ -814,9 +858,10 @@ function TableComponent({ shape, node }: NodeComponentProps<TableNode>) {
 			{!dataWired && (
 				<NodeRow>
 					<UiSegmented
-						value={source === 'file' ? 'file' : 'inline'}
+						value={source === 'file' ? 'file' : source === 'data' ? 'data' : 'inline'}
 						options={[
 							{ value: 'inline', label: 'Inline' },
+							{ value: 'data', label: 'data/' },
 							{ value: 'file', label: 'File' },
 						]}
 						onChange={(next) => set({ source: next })}
@@ -832,6 +877,11 @@ function TableComponent({ shape, node }: NodeComponentProps<TableNode>) {
 					placeholder="Paste a table: CSV, TSV, JSON array, or Markdown"
 					onChange={(text) => set({ text })}
 				/>
+			)}
+			{!dataWired && source === 'data' && (
+				<NodeRow className="DataPipe-fileRow">
+					<DataFilePicker value={node.dataFile ?? ''} onChange={(dataFile) => set({ dataFile })} />
+				</NodeRow>
 			)}
 			{!dataWired && source === 'file' && (
 				<>

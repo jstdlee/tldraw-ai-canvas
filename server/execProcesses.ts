@@ -46,12 +46,27 @@ export interface PythonWorkerRequest {
 	inputs?: Record<string, string | null>
 	outNames?: string[]
 	maxRows?: number
+	/** M5 full run: the table result also answers its FULL csv text (in-process
+	 * only) and the worker's peak RSS. */
+	fullrun?: boolean
 }
 
 export type PythonWorkerReply =
-	| { ok: true; kind: 'table'; columns: string[]; rows: Record<string, unknown>[]; rowCount?: number; stdout: string }
-	| { ok: true; kind: 'outputs'; outputs: Record<string, string | null>; stdout: string }
-	| { ok: true; kind: 'value'; value: unknown; stdout: string }
+	| {
+			ok: true
+			kind: 'table'
+			columns: string[]
+			rows: Record<string, unknown>[]
+			rowCount?: number
+			stdout: string
+			/** Full-run only: the FULL result table text (never sent to the browser). */
+			csv?: string
+			maxrssKb?: number
+			/** Full-run only: a chart atom's aggregated draw data. */
+			chart?: unknown
+	  }
+	| { ok: true; kind: 'outputs'; outputs: Record<string, string | null>; stdout: string; maxrssKb?: number }
+	| { ok: true; kind: 'value'; value: unknown; stdout: string; maxrssKb?: number }
 	| { ok: false; error: string; stdout: string }
 
 class PythonWorkerManager {
