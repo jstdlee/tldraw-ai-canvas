@@ -18,7 +18,7 @@ You adapt an existing, verified program from the code library to a new card's ne
 
 ## Reply format (JSON only — no fence, no prose, one object)
 
-{"code": "<the full derived program>", "outputSchema": "<name:type, … — the frame the derived code produces>", "fixture": "<optional small CSV sample (2–4 rows, the columns the upstream really produces)>"}
+{"code": "<the full derived program>", "outputSchema": "<name:type, ... — the frame the derived code produces>", "fixture": "<optional small CSV sample (2–4 rows, the columns the upstream really produces)>"}
 
 Rules:
 - The derived code must be complete and runnable on this card — never a diff, never a fragment, never a restatement of the source with placeholders.

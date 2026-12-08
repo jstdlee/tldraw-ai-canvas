@@ -19,7 +19,7 @@ Reply with ONLY one JSON object — no markdown fence, no prose before or after 
 {"code": "<the full program>", "outputSchema": "<column:type, column:type>", "fixture": "<CSV>"}
 
 - `code`: the complete, runnable program text for the node (rules below).
-- `outputSchema`: the schema the output table promises, as `name:type, …` where type is
+- `outputSchema`: the schema the output table promises, as `name:type, ...` where type is
   `number`, `text` or `boolean` — one entry for EVERY column the output has, in order.
   (A `number` column must contain only numbers or empty cells; a `boolean` column only
   true/false.)

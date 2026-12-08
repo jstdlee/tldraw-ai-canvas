@@ -96,8 +96,8 @@ export function langRules(lang: PipelineCodegenLang, request: PipelineCodegenReq
 	if (lang === 'py') {
 		return [
 			'- The node is Python; pandas is available as `pd` (json/io are imported too).',
-			'- ONE entry point: `def transform(df): …` — `df` is the input table as a pandas DataFrame',
-			'  (also bound to `__df`).',
+			'- ONE entry point: `def transform(df):` — `df` is the input table as a pandas DataFrame',
+			'  (also bound to `__df`). The body is your real logic and must `return` a DataFrame; no placeholders.',
 			`- The LAST line of the program must be: output = transform(__df)`,
 			`  (the card collects the variable named \`${outName}\`; if the card names its output`,
 			'  differently below, use that name on this line instead).',
@@ -108,7 +108,8 @@ export function langRules(lang: PipelineCodegenLang, request: PipelineCodegenReq
 	const firstInput = request.inputNames[0] || 'a'
 	return [
 		`- The node is ${lang === 'ts' ? 'TypeScript' : 'JavaScript'}: one entry point`,
-		`  \`export default async function run(inputs: Record<string, string | null>) { … }\`.`,
+		`  \`export default async function run(inputs: Record<string, string | null>) { /* your real logic */ }\``,
+		'  — the body is real code, never a placeholder or an ellipsis.',
 		'- `inputs` is the card\'s named inputs: each value is a string (or null). The FIRST input',
 		`  (\`${firstInput}\`) carries the upstream table as CSV text — parse it yourself (a small`,
 		'  helper function in the program is fine) or JSON.parse it when it is JSON.',
@@ -147,6 +148,28 @@ export function buildContext(request: PipelineCodegenRequest): string {
 // ---------------------------------------------------------------------------
 
 /**
+ * M4 (the U+2026 investigation, m3b-notes' open mystery): clean the code text the
+ * model answers with BEFORE it is executed anywhere. The prompt templates spell
+ * their entry-point skeletons with a literal "…" placeholder, and a model that
+ * transcribes the skeleton ships an ellipsis inside real code — the runner then
+ * parse-fails in milliseconds with CPython's
+ * `SyntaxError: invalid character '…' (U+2026)` (the recorded 14 ms run was
+ * exactly such a draft). An ellipsis in generated code is a placeholder, never
+ * meaningful syntax: widen it to the three ASCII dots it stands for. The same
+ * pass drops the other placeholder strays (NBSP → space, zero-width and control
+ * characters out); real string content is left alone (smart quotes and dashes
+ * stay — they are not placeholders).
+ */
+export function sanitizeGeneratedCode(code: string): string {
+	return code
+		.replace(/\u2026/g, '...')
+		.replace(/[\u00a0\u2007\u202f]/g, ' ')
+		.replace(/[\u200b\u200c\u200d\u2060\ufeff]/g, '')
+		// Control characters except tab/newline/carriage-return.
+		.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+}
+
+/**
  * Pull one JSON object out of the reply: tolerates a ```json fence and stray
  * prose around the object (the reply format is enforced, models still decorate).
  */
@@ -166,7 +189,9 @@ export function parseDraftJson(text: string): CodegenDraft {
 		throw new CodegenParseError(`the reply's JSON did not parse: ${(e as Error).message}`, candidate.slice(start, start + 300))
 	}
 	const obj = parsed as Record<string, unknown>
-	const code = typeof obj.code === 'string' ? obj.code : ''
+	// The code text is sanitized at this single choke point: everything downstream
+	// (the fixture probe, the card, the runners) only ever sees clean code.
+	const code = typeof obj.code === 'string' ? sanitizeGeneratedCode(obj.code) : ''
 	if (!code.trim()) {
 		throw new CodegenParseError('the reply JSON has no "code" string', candidate.slice(start, start + 300))
 	}
@@ -389,7 +414,9 @@ export async function handlePipelineCodegen(
 		let usage: UsageTotal
 		if (request.seedCode?.trim()) {
 			draft = {
-				code: request.seedCode,
+				// The seeded draft (the decompose scene's card code) is sanitized too — it
+				// goes straight into the probe, past parseDraftJson's choke point.
+				code: sanitizeGeneratedCode(request.seedCode),
 				lang: request.lang,
 				outputSchema: request.outputSchema?.trim() || null,
 				fixture: request.seedFixture?.trim() || null,

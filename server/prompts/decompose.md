@@ -24,16 +24,16 @@ A `code` node carries, besides `ref`/`kind`/`label`/`task`:
 - `lang`: `py` (pandas; prefer it for table work), `js`, or `ts`.
 - `code`: the FULL program, following the language's entry-point rules below.
 - `outputSchema`: REQUIRED — the exact frame the code produces, comma list `name:type` with type `text`, `number`, or `boolean`, e.g. `product:text, total:number`. A code card without an output schema is rejected.
-- `inputSchema`: optional declared column constraints of its first input, `name:type, …`.
+- `inputSchema`: optional declared column constraints of its first input, `name:type, ...`.
 - `fixture`: a small CSV sample (2–4 rows, the REAL columns the upstream produces) used to self-test the card when nothing runs upstream.
 
 Python (`py`) entry-point rules:
-- pandas is available as `pd`. ONE entry point: `def transform(df): …` — `df` is the input table as a pandas DataFrame (also bound to `__df`).
+- pandas is available as `pd`. ONE entry point: `def transform(df):` — `df` is the input table as a pandas DataFrame (also bound to `__df`). The body is your real logic and must `return` a DataFrame; no placeholders.
 - The LAST line must be `output = transform(__df)` (the card collects the variable `output`).
 - `transform` returns a DataFrame whose columns are exactly the declared output schema.
 
 JavaScript / TypeScript (`js`/`ts`) entry-point rules:
-- ONE entry point: `export default async function run(inputs: Record<string, string | null>) { … }`.
+- ONE entry point: `export default async function run(inputs: Record<string, string | null>) { /* your real logic */ }` — the body is real code, never a placeholder or an ellipsis.
 - `inputs` holds the card's named inputs by name; the FIRST one (`in1`) carries the upstream table as CSV text — parse it yourself (a small helper in the program is fine).
 - Return the output table as an array of row objects (keys = column names, in order), or a CSV string.
 
@@ -43,7 +43,7 @@ JavaScript / TypeScript (`js`/`ts`) entry-point rules:
 
 ## Reply format (JSON only — no fence, no prose, one object)
 
-{"nodes":[{"ref":"n1","kind":"read_csv","label":"orders CSV","task":"read the orders CSV","params":{"text":"product,qty,price\n…","columns":"product,qty,price"}},{"ref":"n2","kind":"code","label":"add total","task":"add a total column (qty * price)","lang":"py","code":"def transform(df):\n    return df.assign(total=df[\"qty\"] * df[\"price\"])\n\noutput = transform(__df)","outputSchema":"product:text, qty:number, price:number, total:number","fixture":"product,qty,price\nmug,3,8.5\n"},{"ref":"n3","kind":"write","label":"show result","task":"show the final table"}],"edges":[{"from":"n1","to":"n2"},{"from":"n2","to":"n3"}]}
+{"nodes":[{"ref":"n1","kind":"read_csv","label":"orders CSV","task":"read the orders CSV","params":{"text":"product,qty,price\nmug,3,8.5\nlamp,1,42.0\n","columns":"product,qty,price"}},{"ref":"n2","kind":"code","label":"add total","task":"add a total column (qty * price)","lang":"py","code":"def transform(df):\n    return df.assign(total=df[\"qty\"] * df[\"price\"])\n\noutput = transform(__df)","outputSchema":"product:text, qty:number, price:number, total:number","fixture":"product,qty,price\nmug,3,8.5\n"},{"ref":"n3","kind":"write","label":"show result","task":"show the final table"}],"edges":[{"from":"n1","to":"n2"},{"from":"n2","to":"n3"}]}
 
 Rules for the reply:
 - 1–12 nodes. Every node has a unique short `ref`, a `kind`, a few-words `label`, and a one-sentence `task` describing exactly what THAT card does.

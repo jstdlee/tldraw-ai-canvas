@@ -16,6 +16,7 @@ import {
 	defaultCodegenDeps,
 	fillTemplate,
 	handlePipelineCodegen,
+	sanitizeGeneratedCode,
 	handlePipelineLibraryDerive,
 	parseDraftJson,
 	type CodegenDeps,
@@ -504,5 +505,34 @@ describe('M4 usage record (promotion): a verified flow counts one use', () => {
 		// The count is what the promotion nomination reads: the source entry is at 1 use.
 		const entries = loadLibraryEntries(libraryDir())
 		expect(usageCountForEntry(record, entries[0])).toBe(1)
+	})
+})
+
+
+describe('sanitizeGeneratedCode (the U+2026 fix: placeholder strays never reach a runner)', () => {
+	it('widens an ellipsis to ASCII dots and normalizes the other placeholder strays', () => {
+		const dirty = 'def\u00a0transform(df):\u2026\u200b\n    return df'
+		expect(sanitizeGeneratedCode(dirty)).toBe('def transform(df):...\n    return df')
+		// Real string content is untouched: smart punctuation stays.
+		expect(sanitizeGeneratedCode('x = "caf\u00e9 \u2014 ok"')).toBe('x = "caf\u00e9 \u2014 ok"')
+	})
+
+	it('a draft whose code copies the prompt skeleton runs clean through parseDraftJson', () => {
+		// The m3b mystery run: a transcribed `def transform(df):\u2026` skeleton parse-failed
+		// in the venv worker ("Line 2: SyntaxError: invalid character '\u2026' (U+2026)").
+		const reply = JSON.stringify({ code: 'def transform(df):\n\u2026\noutput = transform(__df)', outputSchema: 'total:number' })
+		const draft = parseDraftJson(reply)
+		expect(draft.code).not.toContain('\u2026')
+		expect(draft.code).toContain('def transform(df):\n...\noutput = transform(__df)')
+	})
+
+	it('the seeded draft path sanitizes too (the probe never sees an ellipsis)', async () => {
+		const probeRuns: { draft: unknown }[] = []
+		await handlePipelineCodegen(
+			{ ...REQUEST, seedCode: 'def transform(df):\n\u2026', seedFixture: CSV },
+			scriptedChat([GOOD_JSON]),
+			scriptedProbe([{ ...OK_PROBE }], probeRuns as never[])
+		)
+		expect(JSON.stringify(probeRuns[0].draft)).not.toContain('\u2026')
 	})
 })

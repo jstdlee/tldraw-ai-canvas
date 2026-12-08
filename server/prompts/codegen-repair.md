@@ -37,7 +37,7 @@ Reply with ONLY one JSON object — no markdown fence, no prose before or after 
 {"code": "<the fixed full program>", "outputSchema": "<column:type, column:type>", "fixture": "<CSV>"}
 
 - `code`: the complete fixed program (same entry-point rules as before — see below).
-- `outputSchema`: the schema the output table promises, `name:type, …`. If the mismatch
+- `outputSchema`: the schema the output table promises, `name:type, ...`. If the mismatch
   says the DECLARED schema is wrong (the code is right), fix the declaration instead —
   otherwise fix the CODE to match the declaration. The task decides which side is wrong.
 - `fixture`: keep the fixture sample as-is unless the mismatch is about the fixture itself
