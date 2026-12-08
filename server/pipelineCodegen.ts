@@ -20,12 +20,14 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { formatSchemaText, type ColumnSchema } from '../shared/frameSchema'
 import {
+	CODEGEN_MAX_REPAIR_ROUNDS,
 	PIPELINE_CODEGEN_LANGS,
 	type PipelineCodegenLang,
 	type PipelineCodegenReply,
 	type PipelineCodegenRequest,
 } from '../shared/pipelineCodegen'
 import { similarLibraryBlock, libraryDir } from './codeLibrary'
+import { defaultFixtureProbe, type FixtureProbe, type FixtureProbeResult } from './fixtureProbe'
 import {
 	addUsage,
 	chatCompletion,
@@ -280,28 +282,129 @@ export class RequestError extends Error {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Scene 2: the self-repair loop
+// ---------------------------------------------------------------------------
+
+/** One repair pass: the structured fixture failure goes back to the model. */
+export async function repairDraft(
+	deps: CodegenDeps,
+	request: PipelineCodegenRequest,
+	config: OmppLlmConfig,
+	draft: CodegenDraft,
+	probe: FixtureProbeResult,
+	sample: string
+): Promise<{ draft: CodegenDraft; usage: UsageTotal }> {
+	const template = loadTemplate('codegen-repair.md')
+	const user = fillTemplate(template, {
+		TASK: request.task.trim(),
+		LANG: draft.lang === 'py' ? 'python' : draft.lang,
+		CODE: draft.code,
+		SCHEMA: draft.outputSchema ?? '(nothing declared — declare one that matches the code)',
+		FIXTURE: sample,
+		MISMATCH: JSON.stringify({ ok: false, mismatches: probe.mismatches, error: probe.error }, null, 1),
+		CONTEXT: buildContext(request),
+		LANG_RULES: langRules(draft.lang, request),
+	})
+
+	let usage = emptyUsage()
+	const attempt = async (reminder: boolean): Promise<CodegenDraft> => {
+		const reply = await deps.chat(undefined, reminder ? `${user}\n\nREMINDER: your previous reply was not a single JSON object. Reply with ONLY the JSON object {"code", "outputSchema", "fixture"} — no fence, no prose.` : user)
+		usage = addUsage(usage, reply.usage)
+		return parseDraftJson(reply.text)
+	}
+
+	let fixed: CodegenDraft
+	try {
+		fixed = await attempt(false)
+	} catch (e) {
+		if (!(e instanceof CodegenParseError)) throw e
+		fixed = await attempt(true) // the one allowed retry per round
+	}
+	return { draft: fixed, usage }
+}
+
+/** Probe with the flow's sample rule: the model's fixture, else the wired upstream sample. */
+function fixtureSampleFor(draft: CodegenDraft, request: PipelineCodegenRequest): string | null {
+	return draft.fixture?.trim() || request.inputSample?.trim() || null
+}
+
 /**
- * The codegen flow end to end (M3a scope: generate; the self-repair loop joins
- * here with the fixture probe). Never throws for a flow failure — the
- * structured `{ ok: false, error, phase }` reply IS the failure.
+ * The codegen flow end to end: generate → fixture mini-test → repair the model
+ * with the structured failure, ≤3 rounds → verified, or exhausted with the LAST
+ * mismatch left on the card for a human (never retried past the cap). Never
+ * throws for a flow failure — the structured `{ ok: false, error, phase }` reply
+ * IS the failure.
  */
 export async function handlePipelineCodegen(
 	request: PipelineCodegenRequest,
-	deps: CodegenDeps = defaultCodegenDeps()
+	deps: CodegenDeps = defaultCodegenDeps(),
+	probe: FixtureProbe = defaultFixtureProbe
 ): Promise<PipelineCodegenReply> {
 	const config = omppLlmConfig()
+	const started = Date.now()
 	try {
-		const { draft, usage, ms } = await generateDraft(deps, request, config)
+		const gen = await generateDraft(deps, request, config)
+		let draft = gen.draft
+		let usage = gen.usage
+
+		const firstSample = fixtureSampleFor(draft, request)
+		if (!firstSample) {
+			// Nothing to test the code against (no model fixture, nothing wired): the
+			// card lands the draft and runs its own fixture path (M2 behavior).
+			return {
+				ok: true,
+				outcome: 'generated',
+				code: draft.code,
+				lang: draft.lang,
+				outputSchema: draft.outputSchema,
+				fixture: null,
+				rounds: 0,
+				usage: { ...usage },
+				ms: Date.now() - started,
+			}
+		}
+
+		let verdict = await probe({ inputNames: request.inputNames, outNames: request.outNames }, draft, firstSample)
+		let sample = firstSample
+		let rounds = 0
+		while (!verdict.ok && rounds < CODEGEN_MAX_REPAIR_ROUNDS) {
+			rounds++
+			const repair = await repairDraft(deps, request, config, draft, verdict, sample)
+			usage = repair.usage
+			draft = repair.draft
+			sample = fixtureSampleFor(draft, request) ?? sample
+			verdict = await probe({ inputNames: request.inputNames, outNames: request.outNames }, draft, sample)
+		}
+
+		if (verdict.ok) {
+			return {
+				ok: true,
+				outcome: 'verified',
+				code: draft.code,
+				lang: draft.lang,
+				// Bootstrap the declaration when the model declared nothing (the probe's
+				// actual frame is then the contract — same rule M2's fixture run applies).
+				outputSchema: draft.outputSchema ?? (verdict.actualSchema ? formatSchemaText(verdict.actualSchema) : null),
+				fixture: sample,
+				rounds,
+				usage: { ...usage },
+				ms: Date.now() - started,
+			}
+		}
+		// Exhausted: land the last draft (a draft, never verified) with the final mismatch.
 		return {
 			ok: true,
-			outcome: 'generated',
+			outcome: 'exhausted',
 			code: draft.code,
 			lang: draft.lang,
 			outputSchema: draft.outputSchema,
-			fixture: draft.fixture,
-			rounds: 0,
+			fixture: sample,
+			rounds,
+			mismatches: verdict.mismatches.length ? verdict.mismatches : undefined,
+			error: verdict.error ?? 'the fixture mini-test still fails',
 			usage: { ...usage },
-			ms,
+			ms: Date.now() - started,
 		}
 	} catch (e) {
 		if (e instanceof CodegenParseError) {
