@@ -6,7 +6,14 @@
 import { LlmUsage, takeUsageTrailer } from '../../../shared/llmUsage'
 import { ModelCapability } from '../../../shared/aiConfig'
 import { errorText } from '../../../shared/format/agentError'
-import type { PipelineCodegenReply, PipelineCodegenRequest } from '../../../shared/pipelineCodegen'
+import type {
+	PipelineCodegenReply,
+	PipelineCodegenRequest,
+	PipelineLibraryDeriveReply,
+	PipelineLibraryDeriveRequest,
+	PipelineLibraryListItem,
+} from '../../../shared/pipelineCodegen'
+import type { DecomposeReply, DecomposeRequest } from '../../../shared/pipelineDecompose'
 
 
 export interface LlmRequestSettings {
@@ -414,4 +421,28 @@ export function apiPipelineCodegen(
 	signal?: AbortSignal
 ): Promise<PipelineCodegenReply> {
 	return postJson<PipelineCodegenReply>('/api/pipeline/codegen', params, signal)
+}
+
+// --- Pipeline decompose (M3b, scene 3): one sentence → the whole graph --------
+
+/** Ask the server's decompose channel to turn one task into a validated graph draft. */
+export function apiPipelineDecompose(params: DecomposeRequest, signal?: AbortSignal): Promise<DecomposeReply> {
+	return postJson<DecomposeReply>('/api/pipeline/decompose', params, signal)
+}
+
+// --- Pipeline library (M3b, scene 4): the picker list + the derive flow --------
+
+/** The library entries the Code card's "derive from library" picker lists. */
+export async function apiPipelineLibraryList(): Promise<{ entries: PipelineLibraryListItem[] }> {
+	const response = await fetch('/api/pipeline/library')
+	if (!response.ok) throw new Error(response.statusText)
+	return (await response.json()) as { entries: PipelineLibraryListItem[] }
+}
+
+/** Derive a library item into a new code draft + a new version-chain entry. */
+export function apiPipelineLibraryDerive(
+	params: PipelineLibraryDeriveRequest,
+	signal?: AbortSignal
+): Promise<PipelineLibraryDeriveReply> {
+	return postJson<PipelineLibraryDeriveReply>('/api/pipeline/library/derive', params, signal)
 }

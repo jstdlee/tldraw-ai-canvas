@@ -1037,6 +1037,43 @@ body {
 	}
 }
 
+/* ---- Decompose picker (M3b: build the whole graph from one sentence) ---- */
+
+.DecomposePicker-popover {
+	width: 320px;
+	background: var(--tl-color-panel);
+	border-radius: var(--tl-radius-3);
+	box-shadow:
+		0 0 0 1px rgba(0, 0, 0, 0.06),
+		0 4px 12px rgba(0, 0, 0, 0.12);
+	overflow: hidden;
+}
+
+.DecomposePicker-task {
+	display: block;
+	width: 100%;
+	border: none;
+	border-bottom: 1px solid var(--tl-color-divider);
+	padding: var(--tl-space-3) var(--tl-space-4);
+	font: inherit;
+	font-size: 0.78em;
+	resize: none;
+	height: 84px;
+	outline: none;
+	box-sizing: border-box;
+
+	&:focus {
+		background: var(--tl-color-low);
+	}
+}
+
+.DecomposePicker-error {
+	padding: var(--tl-space-2) var(--tl-space-4) var(--tl-space-3);
+	font-size: 0.72em;
+	color: var(--tl-color-warn-text, #b45309);
+	white-space: pre-wrap;
+}
+
 /* ---- Image pipeline layout ---- */
 
 .image-pipeline-layout {
@@ -2341,6 +2378,28 @@ body {
 	display: flex;
 	align-items: center;
 	gap: 6px;
+}
+
+/* M3b: the library picker row and the derived-from provenance line */
+.CodeNode-libRow {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-top: 4px;
+
+	.NodeField-select {
+		flex: 1 1 auto;
+		min-width: 0;
+	}
+}
+
+.CodeNode-derived {
+	margin-top: 4px;
+	font-size: 0.72em;
+	color: var(--tl-color-text-3);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 /* M2: three-state badge (ghost / verified / stale), version, fixture section */

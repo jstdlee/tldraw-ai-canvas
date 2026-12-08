@@ -25,7 +25,9 @@ import { DbConn } from '../shared/dbConn'
 import { resolveSecret } from '../shared/secrets'
 import { execJs, execPython, type ExecJsInput, type ExecPythonInput } from './exec'
 import { stopExecProcesses, warmUpExecProcesses } from './execProcesses'
-import { handlePipelineCodegen, RequestError, validateCodegenRequest } from './pipelineCodegen'
+import { handlePipelineCodegen, handlePipelineLibraryDerive, RequestError, validateCodegenRequest, validateLibraryDeriveRequest } from './pipelineCodegen'
+import { handlePipelineDecompose, validateDecomposeRequest } from './pipelineDecompose'
+import { libraryDir, loadLibraryEntries } from './codeLibrary'
 import { SearchOptions, SearchProviderId } from '../shared/search'
 import { runSearch } from './search'
 import { loadSearchConfig, saveSearchConfig, SearchConfig } from './searchConfig'
@@ -209,6 +211,38 @@ app.post('/api/exec/js', async (c) => {
 app.post('/api/pipeline/codegen', async (c) => {
 	const request = validateCodegenRequest(await c.req.json())
 	return c.json(await handlePipelineCodegen(request))
+})
+
+// --- Pipeline decompose (M3b, scene 3): one sentence → a validated node graph --
+
+app.post('/api/pipeline/decompose', async (c) => {
+	const request = validateDecomposeRequest(await c.req.json())
+	return c.json(await handlePipelineDecompose(request))
+})
+
+// --- Pipeline library (M3b, scene 4): the picker list + the derive flow --------
+
+app.get('/api/pipeline/library', (c) => {
+	const entries = loadLibraryEntries(libraryDir()).sort((a, b) => {
+		// Newest version first within a family, families alphabetical by name.
+		return a.name.localeCompare(b.name) || (b.version ?? 1) - (a.version ?? 1)
+	})
+	return c.json({
+		entries: entries.map((e) => ({
+			id: e.id,
+			name: e.name,
+			lang: e.lang,
+			version: e.version,
+			parentId: e.parentId,
+			description: e.description,
+			outputSchema: e.outputSchema,
+		})),
+	})
+})
+
+app.post('/api/pipeline/library/derive', async (c) => {
+	const request = validateLibraryDeriveRequest(await c.req.json())
+	return c.json(await handlePipelineLibraryDerive(request))
 })
 
 // --- Web: HTTP request, download, save, link preview -------------------------

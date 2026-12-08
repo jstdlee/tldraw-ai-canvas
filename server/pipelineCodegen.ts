@@ -24,9 +24,13 @@ import {
 	PIPELINE_CODEGEN_LANGS,
 	type PipelineCodegenLang,
 	type PipelineCodegenReply,
+	type PipelineCodegenFailure,
 	type PipelineCodegenRequest,
+	type PipelineLibraryDerived,
+	type PipelineLibraryDeriveReply,
+	type PipelineLibraryDeriveRequest,
 } from '../shared/pipelineCodegen'
-import { similarLibraryBlock, libraryDir } from './codeLibrary'
+import { findEntry, libraryDir, loadLibraryEntries, nextDerivedVersion, saveEntry, similarLibraryBlock } from './codeLibrary'
 import { defaultFixtureProbe, type FixtureProbe, type FixtureProbeResult } from './fixtureProbe'
 import {
 	addUsage,
@@ -271,6 +275,8 @@ export function validateCodegenRequest(body: unknown): PipelineCodegenRequest {
 		inputSample: typeof request.inputSample === 'string' ? request.inputSample : null,
 		currentCode: typeof request.currentCode === 'string' ? request.currentCode : null,
 		lastError: typeof request.lastError === 'string' ? request.lastError : null,
+		seedCode: typeof request.seedCode === 'string' ? request.seedCode : null,
+		seedFixture: typeof request.seedFixture === 'string' ? request.seedFixture : null,
 	}
 }
 
@@ -279,6 +285,30 @@ export class RequestError extends Error {
 	constructor(message: string) {
 		super(message)
 		this.name = 'RequestError'
+	}
+}
+
+/** Validate a library-derive request up front: a bad one is a 400, never an LLM call. */
+export function validateLibraryDeriveRequest(body: unknown): PipelineLibraryDeriveRequest {
+	const request = body as Partial<PipelineLibraryDeriveRequest> | null
+	if (!request || typeof request.source !== 'string' || !request.source.trim()) {
+		throw new RequestError('source (the library entry to derive from) is required')
+	}
+	const lang = (request.lang ?? 'ts') as PipelineCodegenLang
+	if (!(PIPELINE_CODEGEN_LANGS as readonly string[]).includes(lang)) {
+		throw new RequestError(`lang must be one of ${PIPELINE_CODEGEN_LANGS.join(' / ')}`)
+	}
+	return {
+		source: request.source,
+		task: typeof request.task === 'string' ? request.task : null,
+		lang,
+		inputNames: Array.isArray(request.inputNames) ? request.inputNames.map(String) : [],
+		outNames: Array.isArray(request.outNames) ? request.outNames.map(String) : [],
+		inputSchema: typeof request.inputSchema === 'string' ? request.inputSchema : null,
+		outputSchema: typeof request.outputSchema === 'string' ? request.outputSchema : null,
+		inputSample: typeof request.inputSample === 'string' ? request.inputSample : null,
+		currentCode: typeof request.currentCode === 'string' ? request.currentCode : null,
+		lastError: typeof request.lastError === 'string' ? request.lastError : null,
 	}
 }
 
@@ -340,6 +370,9 @@ function fixtureSampleFor(draft: CodegenDraft, request: PipelineCodegenRequest):
  * mismatch left on the card for a human (never retried past the cap). Never
  * throws for a flow failure — the structured `{ ok: false, error, phase }` reply
  * IS the failure.
+ *
+ * M3b: a request carrying `seedCode` (the decompose scene's per-card drafts) skips
+ * generation and goes straight into the same probe + repair loop.
  */
 export async function handlePipelineCodegen(
 	request: PipelineCodegenRequest,
@@ -349,76 +382,208 @@ export async function handlePipelineCodegen(
 	const config = omppLlmConfig()
 	const started = Date.now()
 	try {
-		const gen = await generateDraft(deps, request, config)
-		let draft = gen.draft
-		let usage = gen.usage
-
-		const firstSample = fixtureSampleFor(draft, request)
-		if (!firstSample) {
-			// Nothing to test the code against (no model fixture, nothing wired): the
-			// card lands the draft and runs its own fixture path (M2 behavior).
-			return {
-				ok: true,
-				outcome: 'generated',
-				code: draft.code,
-				lang: draft.lang,
-				outputSchema: draft.outputSchema,
-				fixture: null,
-				rounds: 0,
-				usage: { ...usage },
-				ms: Date.now() - started,
+		let draft: CodegenDraft
+		let usage: UsageTotal
+		if (request.seedCode?.trim()) {
+			draft = {
+				code: request.seedCode,
+				lang: request.lang,
+				outputSchema: request.outputSchema?.trim() || null,
+				fixture: request.seedFixture?.trim() || null,
 			}
+			usage = emptyUsage()
+		} else {
+			const gen = await generateDraft(deps, request, config)
+			draft = gen.draft
+			usage = gen.usage
 		}
+		return await verifyAndRepair({ request, draft, usage, started, deps, config, probe })
+	} catch (e) {
+		return structuredCodegenFailure(e)
+	}
+}
 
-		let verdict = await probe({ inputNames: request.inputNames, outNames: request.outNames }, draft, firstSample)
-		let sample = firstSample
-		let rounds = 0
-		while (!verdict.ok && rounds < CODEGEN_MAX_REPAIR_ROUNDS) {
-			rounds++
-			const repair = await repairDraft(deps, request, config, draft, verdict, sample)
-			usage = addUsage(usage, {
-				promptTokens: repair.usage.promptTokens,
-				completionTokens: repair.usage.completionTokens,
-				totalTokens: repair.usage.totalTokens,
-			})
-			draft = repair.draft
-			sample = fixtureSampleFor(draft, request) ?? sample
-			verdict = await probe({ inputNames: request.inputNames, outNames: request.outNames }, draft, sample)
-		}
+/** The flow's failure shape: a parse failure names its phase, everything else is llm. */
+function structuredCodegenFailure(e: unknown): PipelineCodegenFailure {
+	if (e instanceof CodegenParseError) {
+		return { ok: false, error: `${e.message} (reply started with: ${e.snippet.replace(/\s+/g, ' ').slice(0, 160)}…)`, phase: 'parse' }
+	}
+	return { ok: false, error: (e as Error).message, phase: 'llm' }
+}
 
-		if (verdict.ok) {
-			return {
-				ok: true,
-				outcome: 'verified',
-				code: draft.code,
-				lang: draft.lang,
-				// Bootstrap the declaration when the model declared nothing (the probe's
-				// actual frame is then the contract — same rule M2's fixture run applies).
-				outputSchema: draft.outputSchema ?? (verdict.actualSchema ? formatSchemaText(verdict.actualSchema) : null),
-				fixture: sample,
-				rounds,
-				usage: { ...usage },
-				ms: Date.now() - started,
-			}
-		}
-		// Exhausted: land the last draft (a draft, never verified) with the final mismatch.
+/** Everything after the draft exists: fixture mini-test → repair rounds → verdict. */
+async function verifyAndRepair(args: {
+	request: PipelineCodegenRequest
+	draft: CodegenDraft
+	usage: UsageTotal
+	started: number
+	deps: CodegenDeps
+	config: OmppLlmConfig
+	probe: FixtureProbe
+}): Promise<PipelineCodegenReply> {
+	const { request, deps, config, probe } = args
+	let draft = args.draft
+	let usage = args.usage
+
+	const firstSample = fixtureSampleFor(draft, request)
+	if (!firstSample) {
+		// Nothing to test the code against (no model fixture, nothing wired): the
+		// card lands the draft and runs its own fixture path (M2 behavior).
 		return {
 			ok: true,
-			outcome: 'exhausted',
+			outcome: 'generated',
 			code: draft.code,
 			lang: draft.lang,
 			outputSchema: draft.outputSchema,
+			fixture: null,
+			rounds: 0,
+			usage: { ...usage },
+			ms: Date.now() - args.started,
+		}
+	}
+
+	let verdict = await probe({ inputNames: request.inputNames, outNames: request.outNames }, draft, firstSample)
+	let sample = firstSample
+	let rounds = 0
+	while (!verdict.ok && rounds < CODEGEN_MAX_REPAIR_ROUNDS) {
+		rounds++
+		const repair = await repairDraft(deps, request, config, draft, verdict, sample)
+		usage = addUsage(usage, {
+			promptTokens: repair.usage.promptTokens,
+			completionTokens: repair.usage.completionTokens,
+			totalTokens: repair.usage.totalTokens,
+		})
+		draft = repair.draft
+		sample = fixtureSampleFor(draft, request) ?? sample
+		verdict = await probe({ inputNames: request.inputNames, outNames: request.outNames }, draft, sample)
+	}
+
+	if (verdict.ok) {
+		return {
+			ok: true,
+			outcome: 'verified',
+			code: draft.code,
+			lang: draft.lang,
+			// Bootstrap the declaration when the model declared nothing (the probe's
+			// actual frame is then the contract — same rule M2's fixture run applies).
+			outputSchema: draft.outputSchema ?? (verdict.actualSchema ? formatSchemaText(verdict.actualSchema) : null),
 			fixture: sample,
 			rounds,
-			mismatches: verdict.mismatches.length ? verdict.mismatches : undefined,
-			error: verdict.error ?? 'the fixture mini-test still fails',
 			usage: { ...usage },
-			ms: Date.now() - started,
+			ms: Date.now() - args.started,
+		}
+	}
+	// Exhausted: land the last draft (a draft, never verified) with the final mismatch.
+	return {
+		ok: true,
+		outcome: 'exhausted',
+		code: draft.code,
+		lang: draft.lang,
+		outputSchema: draft.outputSchema,
+		fixture: sample,
+		rounds,
+		mismatches: verdict.mismatches.length ? verdict.mismatches : undefined,
+		error: verdict.error ?? 'the fixture mini-test still fails',
+		usage: { ...usage },
+		ms: Date.now() - args.started,
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Scene 4 (M3b): derive from a library item into a new version-chain entry
+// ---------------------------------------------------------------------------
+
+/**
+ * The derive flow: the chosen library item's code/schema/fixture goes into a
+ * derive prompt (`server/prompts/codegen-derive.md`) with the card's context, the
+ * model answers an adapted program (the same forced-JSON shape as generation),
+ * and the adaptation then runs the SAME fixture probe + ≤3 repair rounds as a
+ * fresh generation. On a passing end (verified/generated) the result is saved as
+ * a NEW library entry — version+1 in the family, parentId → the source entry,
+ * the source entry untouched — and the reply names the provenance; an exhausted
+ * adaptation is landed on the card but never saved into the chain.
+ */
+export async function handlePipelineLibraryDerive(
+	request: PipelineLibraryDeriveRequest,
+	deps: CodegenDeps = defaultCodegenDeps(),
+	probe: FixtureProbe = defaultFixtureProbe
+): Promise<PipelineLibraryDeriveReply> {
+	const config = omppLlmConfig()
+	const started = Date.now()
+	try {
+		const entries = loadLibraryEntries(libraryDir())
+		const source = findEntry(entries, request.source.trim())
+		if (!source) {
+			return { ok: false, error: `no library entry named "${request.source.trim()}"`, phase: 'request' }
+		}
+		const task = request.task?.trim() || 'adapt this item to the current card: keep its intent, fit the wired upstream schema and the declared output schema'
+		const template = loadTemplate('codegen-derive.md')
+		const user = fillTemplate(template, {
+			TASK: task,
+			ITEM: [
+				`### ${source.name} v${source.version ?? 1} (${source.lang})`,
+				source.description ? `_${source.description}_` : '',
+				source.outputSchema ? `Declared output schema: ${source.outputSchema}` : '',
+				source.fixture ? `Fixture sample:\n\`\`\`\n${source.fixture}\n\`\`\`` : '',
+				`Code:\n\`\`\`${source.lang === 'py' ? 'python' : source.lang}\n${source.code}\n\`\`\``,
+			]
+				.filter(Boolean)
+				.join('\n\n'),
+			CONTEXT: buildContext({ ...request, task, currentCode: request.currentCode ?? null }),
+			LANG_RULES: langRules(request.lang, { ...request, task }),
+		})
+
+		let usage = emptyUsage()
+		const attempt = async (reminder: boolean): Promise<CodegenDraft> => {
+			const reply = await deps.chat(undefined, reminder ? `${user}\n\nREMINDER: your previous reply was not a single JSON object. Reply with ONLY the JSON object {"code", "outputSchema", "fixture"} — no fence, no prose.` : user)
+			usage = addUsage(usage, reply.usage)
+			return parseDraftJson(reply.text)
+		}
+		let draft: CodegenDraft
+		try {
+			draft = await attempt(false)
+		} catch (e) {
+			if (!(e instanceof CodegenParseError)) throw e
+			draft = await attempt(true) // the one allowed retry
+		}
+
+		const flowRequest: PipelineCodegenRequest = { ...request, task }
+		const verdict = await verifyAndRepair({
+			request: flowRequest,
+			draft,
+			usage,
+			started,
+			deps,
+			config,
+			probe,
+		})
+
+		if (!verdict.ok) return verdict
+		if (verdict.outcome === 'exhausted') {
+			// The adaptation never passed its fixture: land it on the card, but a failing
+			// program is never written into the version chain.
+			return { ...verdict, derivedFrom: `${source.name} v${source.version ?? 1}` }
+		}
+		const version = nextDerivedVersion(entries, source.name)
+		const entry = {
+			name: source.name,
+			lang: verdict.lang,
+			description: task,
+			code: verdict.code,
+			outputSchema: verdict.outputSchema,
+			fixture: verdict.fixture,
+			task,
+			version,
+			parentId: source.id ?? `${source.name}.v${source.version ?? 1}`,
+		}
+		const id = `${source.name}.v${version}`
+		saveEntry(libraryDir(), { ...entry, id })
+		return {
+			...verdict,
+			library: { id, name: source.name, version, parentId: entry.parentId },
+			derivedFrom: `${source.name} v${version}`,
 		}
 	} catch (e) {
-		if (e instanceof CodegenParseError) {
-			return { ok: false, error: `${e.message} (reply started with: ${e.snippet.replace(/\s+/g, ' ').slice(0, 160)}…)`, phase: 'parse' }
-		}
-		return { ok: false, error: (e as Error).message, phase: 'llm' }
+		return structuredCodegenFailure(e)
 	}
 }

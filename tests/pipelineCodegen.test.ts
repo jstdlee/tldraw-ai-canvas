@@ -1,11 +1,14 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 // Keep any exec-side data access out of the real data/ folder (must precede the
-// server module imports — same pattern tests/execRoutes.test.ts uses).
+// server module imports — same pattern tests/execRoutes.test.ts uses). The
+// library directory is env-overridden too, so the version-chain tests write into
+// a temp dir and never touch the repo's real library/.
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'pipeline-codegen-'))
+process.env.OMPP_LIBRARY_DIR = mkdtempSync(join(tmpdir(), 'pipeline-library-'))
 
 import {
 	CodegenParseError,
@@ -13,12 +16,15 @@ import {
 	defaultCodegenDeps,
 	fillTemplate,
 	handlePipelineCodegen,
+	handlePipelineLibraryDerive,
 	parseDraftJson,
 	type CodegenDeps,
 } from '../server/pipelineCodegen'
 import { defaultFixtureProbe, judgeFixtureOutput, type FixtureProbe, type FixtureProbeResult } from '../server/fixtureProbe'
+import { libraryDir, loadLibraryEntries, saveEntry, type CodeLibraryEntry } from '../server/codeLibrary'
 import type { ChatCompletionReply, ChatUsage } from '../server/omppLlm'
-import type { PipelineCodegenRequest } from '../shared/pipelineCodegen'
+import type { PipelineCodegenRequest, PipelineLibraryDeriveRequest } from '../shared/pipelineCodegen'
+import { readdirSync } from 'node:fs'
 
 const CSV = 'product,qty,price\nmug,3,8.5\nlamp,1,42.0\n'
 const OK_PROBE: FixtureProbeResult = {
@@ -308,5 +314,149 @@ describe('the real fixture probe (venv worker / sidecar through the exec seams)'
 describe('defaultCodegenDeps', () => {
 	it('is a chat function', () => {
 		expect(typeof defaultCodegenDeps().chat).toBe('function')
+	})
+})
+
+// ---------------------------------------------------------------------------
+// M3b: the seeded flow (the decompose scene's per-card drafts) and the derive
+// scene (a library item adapted into a new version-chain entry)
+// ---------------------------------------------------------------------------
+
+const CODE_PY = 'def transform(df):\n    return df.assign(total=df["qty"] * df["price"])\n\noutput = transform(__df)'
+const GOOD_JSON_CODE = CODE_PY
+
+const DERIVED_JSON = JSON.stringify({
+	code: CODE_PY,
+	outputSchema: 'product:text, qty:number, price:number, total:number',
+	fixture: CSV,
+})
+
+const DERIVE_REQUEST: PipelineLibraryDeriveRequest = {
+	source: 'add-total-column',
+	task: 'keep the same columns',
+	lang: 'py',
+	inputNames: ['a'],
+	outNames: ['output'],
+	inputSample: CSV,
+}
+
+const LIB_ITEM = {
+	name: 'add-total-column',
+	lang: 'py',
+	description: 'add a total column (qty * price) to an order table',
+	code: CODE_PY,
+	outputSchema: 'product:text, qty:number, price:number, total:number',
+	fixture: CSV,
+}
+
+/** Seed the (temp) library with one v1 entry — the pre-M3b entry shape. */
+function writeLibrary(entries: Partial<CodeLibraryEntry>[]) {
+	for (const entry of entries) {
+		saveEntry(libraryDir(), { ...(entry as CodeLibraryEntry), version: entry.version ?? 1, parentId: entry.parentId ?? null })
+	}
+}
+const loadEntries = () => loadLibraryEntries(libraryDir())
+const rawFiles = () => readdirSync(libraryDir()).sort()
+
+describe('the seeded flow (decompose drafts skip generation, go straight to the probe)', () => {
+	it('never calls the model when the seeded draft passes its fixture', async () => {
+		const calls: { user: string }[] = []
+		const reply = await handlePipelineCodegen(
+			{ ...REQUEST, seedCode: GOOD_JSON_CODE, seedFixture: CSV },
+			scriptedChat(['should never be called'], calls),
+			scriptedProbe([{ ...OK_PROBE }])
+		)
+		expect(reply).toMatchObject({ ok: true, outcome: 'verified', rounds: 0 })
+		expect(calls).toHaveLength(0)
+	})
+
+	it('a seeded draft that fails goes through the SAME ≤3 repair rounds', async () => {
+		const calls: { user: string }[] = []
+		const probeRuns: { sample: string }[] = []
+		const reply = await handlePipelineCodegen(
+			{ ...REQUEST, seedCode: 'output = __df', seedFixture: CSV },
+			scriptedChat([FIXED_JSON], calls),
+			scriptedProbe([{ ...MISSING_TOTAL }, { ...OK_PROBE }], probeRuns as never[])
+		)
+		expect(reply).toMatchObject({ ok: true, outcome: 'verified', rounds: 1 })
+		expect(calls).toHaveLength(1)
+		expect(calls[0].user).toContain('mismatch')
+	})
+
+	it('a seeded draft with no sample anywhere is handed over (outcome generated)', async () => {
+		const reply = await handlePipelineCodegen(
+			{ ...REQUEST, inputSample: null, seedCode: 'output = __df', seedFixture: null },
+			scriptedChat(['never']),
+			scriptedProbe([])
+		)
+		expect(reply).toMatchObject({ ok: true, outcome: 'generated', rounds: 0 })
+	})
+})
+
+describe('handlePipelineLibraryDerive (scene 4: adapt a library item, grow the chain)', () => {
+	// Each test seeds its OWN temp library dir: the version chain must start from
+	// exactly the entries the test wrote, never a sibling test's.
+	beforeEach(() => {
+		process.env.OMPP_LIBRARY_DIR = mkdtempSync(join(tmpdir(), 'pipeline-library-case-'))
+	})
+
+	it('rejects an unknown library entry as a structured request failure', async () => {
+		const reply = await handlePipelineLibraryDerive({ ...DERIVE_REQUEST, source: 'no-such-item' }, scriptedChat(['never']))
+		expect(reply).toMatchObject({ ok: false, phase: 'request' })
+		expect(String((reply as { error: string }).error)).toContain('no library entry')
+	})
+
+	it('injects the item\'s code/schema/fixture into the prompt and lands a verified adaptation', async () => {
+		writeLibrary([LIB_ITEM])
+		const calls: { user: string }[] = []
+		const reply = await handlePipelineLibraryDerive(DERIVE_REQUEST, scriptedChat([DERIVED_JSON], calls))
+		expect(reply.ok).toBe(true)
+		if (!reply.ok) return
+		expect(reply.outcome).toBe('verified')
+		expect(reply.derivedFrom).toBe('add-total-column v2')
+		expect(reply.library).toEqual({
+			id: 'add-total-column.v2',
+			name: 'add-total-column',
+			version: 2,
+			parentId: 'add-total-column.v1',
+		})
+		// The prompt carries the item's whole shape: code, declared schema, fixture.
+		expect(calls[0].user).toContain(CODE_PY)
+		expect(calls[0].user).toContain('product:text, qty:number, price:number, total:number')
+		expect(calls[0].user).toContain('add-total-column')
+		// The new entry is on disk as its own file; the original file is untouched.
+		const entries = loadEntries()
+		expect(entries).toHaveLength(2)
+		const derived = entries.find((e) => e.version === 2)
+		expect(derived).toMatchObject({ name: 'add-total-column', parentId: 'add-total-column.v1', lang: 'py' })
+		expect(entries.find((e) => e.version === undefined || e.version === 1)?.code).toBe(CODE_PY)
+	})
+
+	it('an exhausted adaptation is landed on the card but NEVER saved into the chain', async () => {
+		writeLibrary([LIB_ITEM])
+		const before = rawFiles()
+		const reply = await handlePipelineLibraryDerive(
+			DERIVE_REQUEST,
+			// One derive attempt + three repair rounds, every reply a valid adaptation.
+			scriptedChat([DERIVED_JSON, DERIVED_JSON, DERIVED_JSON, DERIVED_JSON, DERIVED_JSON]),
+			scriptedProbe([{ ...MISSING_TOTAL }, { ...MISSING_TOTAL }, { ...MISSING_TOTAL }, { ...MISSING_TOTAL }])
+		)
+		expect(reply.ok && reply.outcome).toBe('exhausted')
+		expect((reply as { library?: unknown }).library).toBeUndefined()
+		expect((reply as { derivedFrom: string }).derivedFrom).toBe('add-total-column v1')
+		expect(rawFiles().sort()).toEqual(before.sort())
+	})
+
+	it('deriving twice from the same family versions 2 then 3 (no collisions, old kept)', async () => {
+		writeLibrary([LIB_ITEM])
+		const first = await handlePipelineLibraryDerive(DERIVE_REQUEST, scriptedChat([DERIVED_JSON]))
+		const second = await handlePipelineLibraryDerive(
+			{ ...DERIVE_REQUEST, source: 'add-total-column' },
+			scriptedChat([DERIVED_JSON])
+		)
+		expect(first.ok && first.library?.version).toBe(2)
+		expect(second.ok && second.library?.version).toBe(3)
+		expect(second.ok && second.library?.parentId).toBe('add-total-column.v2')
+		expect(loadEntries()).toHaveLength(3)
 	})
 })

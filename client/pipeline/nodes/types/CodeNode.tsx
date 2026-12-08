@@ -29,7 +29,8 @@ import { CODEGEN_MAX_REPAIR_ROUNDS, type PipelineCodegenLang } from '../../../..
 import { useState } from 'react'
 import classNames from 'classnames'
 import { T, TldrawUiButton, useEditor, useValue } from 'tldraw'
-import { apiGenerateText, apiPipelineCodegen } from '../../api/pipelineApi'
+import { apiGenerateText, apiPipelineCodegen, apiPipelineLibraryDerive, apiPipelineLibraryList } from '../../api/pipelineApi'
+import type { PipelineLibraryListItem } from '../../../../shared/pipelineCodegen'
 import { describeCanvasNode } from '../../aiContext'
 import { CodeArea, TextAreaField } from '../../editors/CodeArea'
 import { runCodeLocal, runPythonLocal } from '../../localRunner'
@@ -101,10 +102,18 @@ export const CodeNode = T.object({
 	// --- M3a (atomic-pipeline): the AI generate channel. ---
 	/** Live AI generation phase, JSON { phase: 'generating' | … }: shown on the card, cleared when the flow ends. */
 	aiRun: T.string.nullable().optional(),
+	// --- M3b (atomic-pipeline): the library derive scene. ---
+	/** Whether the library picker row is open under the AI buttons. */
+	showLibrary: T.boolean.optional(),
+	/** Where the card's code came from, e.g. "add-total-column v2" (the library version chain). */
+	derivedFrom: T.string.nullable().optional(),
 })
 
 const CODE_HEIGHT_PX = 200
 const AI_HEIGHT_PX = 120
+// M3b: the library picker row (one select + one button) and the derived-from line.
+const LIBRARY_ROW_PX = 40
+const DERIVED_ROW_PX = 22
 const RESULT_HEIGHT_PX = 100
 // M2 fixture section: the sample textarea, and the box that shows the structured result.
 const FIXTURE_HEIGHT_PX = 72
@@ -162,6 +171,8 @@ export class CodeNodeDefinition extends NodeDefinition<CodeNode> {
 			showFixture: false,
 			carryOn: false,
 			aiRun: null,
+			showLibrary: false,
+			derivedFrom: null,
 		}
 	}
 	override getWidthPx() {
@@ -184,7 +195,8 @@ export class CodeNodeDefinition extends NodeDefinition<CodeNode> {
 		return (
 			getNodeRowHeightPx(shape.props.fontSize) * (portRows + 7 + fixtureRows) +
 			CODE_HEIGHT_PX +
-			(node.showAI ? AI_HEIGHT_PX : 0) +
+			// M3b: the open library row and the derived-from line add their own heights.
+			(node.showAI ? AI_HEIGHT_PX + (node.showLibrary ? LIBRARY_ROW_PX : 0) + (node.derivedFrom ? DERIVED_ROW_PX : 0) : 0) +
 			(node.showFixture ? FIXTURE_HEIGHT_PX : 0) +
 			(node.fixtureResult ? FIXTURE_RESULT_HEIGHT_PX : 0) +
 			RESULT_HEIGHT_PX
@@ -520,6 +532,74 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 		}
 	}
 
+	// M3b: the "derive from library" scene (PLAN AI scene 4). Pick a library entry
+	// (the read-only picker lists the chain: name vN), the server injects its
+	// code/schema/fixture into a derive prompt, the adapted program runs the SAME
+	// generation + fixture + ≤3 repair flow, and a passing adaptation lands as a NEW
+	// library entry (version+1, parentId → the old entry, which stays untouched).
+	// The card remembers the provenance ("derived from <name> v2") on the card.
+	const [libraryList, setLibraryList] = useState<PipelineLibraryListItem[] | null>(null)
+	const [librarySource, setLibrarySource] = useState('')
+	const toggleLibrary = () => {
+		const next = !node.showLibrary
+		set({ showLibrary: next }, false)
+		if (next && libraryList === null) {
+			void apiPipelineLibraryList()
+				.then((data) => setLibraryList(data.entries))
+				.catch((e) => set({ error: (e as Error).message }, false))
+		}
+	}
+	const aiDerive = async () => {
+		if (!librarySource || node.aiRun) return
+		set({ aiRun: JSON.stringify({ phase: 'deriving' }), error: null }, false)
+		try {
+			// Same card context the Generate button gathers (aiContext + the wired sample).
+			const ctx = describeCanvasNode(editor, shape)
+			const firstSample = Object.values(ctx.inputSamples)[0]
+			const sample = fixtureSampleForNode(editor, shape.id, 8) ?? (firstSample == null ? null : String(firstSample))
+			const result = await apiPipelineLibraryDerive({
+				// Empty request text → the server's default job: "adapt the item to the
+				// card's current upstream and downstream schemas".
+				task: node.request.trim() || null,
+				source: librarySource,
+				lang: node.lang as PipelineCodegenLang,
+				inputNames: inNames,
+				outNames,
+				inputSchema: node.inputSchema,
+				outputSchema: node.outputSchema,
+				inputSample: sample,
+				currentCode: node.code,
+				lastError: ctx.error ?? null,
+			})
+			if (!result.ok) {
+				set({ error: `AI derive failed (${result.phase}): ${result.error}`, aiRun: null }, false)
+				return
+			}
+			setContract({
+				code: result.code,
+				lang: result.lang,
+				outputSchema: result.outputSchema,
+				fixture: result.fixture,
+			})
+			const fresh = readNode()
+			if (fresh) await runFixtureCore(fresh)
+			if (result.outcome === 'exhausted') {
+				set(
+					{
+						error: `AI could not pass the fixture within ${CODEGEN_MAX_REPAIR_ROUNDS} repair rounds — the last mismatch is on the card; fix it by hand`,
+						aiRun: null,
+						derivedFrom: result.derivedFrom,
+					},
+					false
+				)
+			} else {
+				set({ aiRun: null, derivedFrom: result.derivedFrom }, false)
+			}
+		} catch (e) {
+			set({ error: (e as Error).message, aiRun: null }, false)
+		}
+	}
+
 	const aiExplain = async () => {
 		setBusy('Explaining…')
 		try {
@@ -653,11 +733,49 @@ function CodeNodeComponent({ shape, node }: NodeComponentProps<CodeNode>) {
 						>
 							Generate
 						</TldrawUiButton>
+						<TldrawUiButton
+							type="normal"
+							disabled={!!busy || !!node.aiRun}
+							onPointerDown={stopEvent}
+							onClick={toggleLibrary}
+						>
+							From library
+						</TldrawUiButton>
 						<TldrawUiButton type="normal" disabled={!!busy} onPointerDown={stopEvent} onClick={aiExplain}>
 							Explain
 						</TldrawUiButton>
 						{busy && <span className="NodeStatus">{busy}</span>}
 					</div>
+					{node.showLibrary && (
+						<div className="CodeNode-libRow">
+							<NodeSelect
+								className="NodeField-select"
+								value={librarySource}
+								onPointerDown={stopEvent}
+								onChange={(e) => setLibrarySource(e.target.value)}
+							>
+								<option value="">Pick a library item…</option>
+								{(libraryList ?? []).map((item) => (
+									<option key={item.id} value={item.id}>
+										{item.name} v{item.version}
+									</option>
+								))}
+							</NodeSelect>
+							<TldrawUiButton
+								type="primary"
+								disabled={!!busy || !!node.aiRun || !librarySource}
+								onPointerDown={stopEvent}
+								onClick={aiDerive}
+							>
+								Derive
+							</TldrawUiButton>
+						</div>
+					)}
+					{node.derivedFrom && (
+						<div className="CodeNode-derived" title="This code was adapted from a library entry (its version chain keeps the source)">
+							⤷ derived from {node.derivedFrom}
+						</div>
+					)}
 				</div>
 			)}
 			{/* M2: the three-state badge row — ghost (draft, dashed) / verified (green) / stale

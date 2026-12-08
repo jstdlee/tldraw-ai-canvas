@@ -1,17 +1,18 @@
 /**
  * M3a (atomic-pipeline): the READ-ONLY library seam the codegen prompt consults.
- * The library itself (saving code nodes, version chains, promotion) is M4 — this
- * module only reads `library/*.json` files if they exist and ranks the ones whose
- * text resembles the task, so a generated node can start from a similar item's
- * code. Nothing here ever writes, and a missing/empty directory is the normal
- * state (the prompt just carries no similar-item block).
+ * M3b extends it with the version chain the "derive from library" scene writes:
+ * a derived card lands as a NEW entry (version+1, parentId → the old entry, which
+ * is never modified or deleted), so the chain reads add-total-column v1 → v2 → ….
  *
- * File shape (one code-node entry per file):
- *   { "name": "add-total-column", "lang": "py", "description": "…", "code": "…" }
+ * Storage is one JSON file per entry under `library/` (the M3a shape). Fields
+ * beyond the M3a ones (`name`, `lang`, `description`, `code`) are all optional so
+ * old entries keep loading as-is: an entry without `version`/`parentId` IS v1.
+ * Nothing here removes or rewrites an existing entry's content; retrieval stays
+ * the M3a token-overlap ranking (no vector search).
  *
- * Pure file reads; tested in tests/codeLibrary.test.ts.
+ * Pure file reads/writes; tested in tests/codeLibrary.test.ts.
  */
-import { readdirSync, readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -20,6 +21,18 @@ export interface CodeLibraryEntry {
 	lang: string
 	description?: string
 	code: string
+	// --- M3b: the version chain (absent on pre-M3b entries = v1, parentless) ---
+	/** Stable entry id: `name.vN` (M3b writes); pre-M3b entries derive it from name+v1. */
+	id?: string
+	version?: number
+	/** The entry this one was derived from (its id); null/absent = an original. */
+	parentId?: string | null
+	/** The declared output schema, "name:type, …" (what the code promises). */
+	outputSchema?: string | null
+	/** The fixture sample the entry was verified against (CSV text). */
+	fixture?: string | null
+	/** The one-sentence task the entry was created for. */
+	task?: string | null
 }
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -40,6 +53,21 @@ export function similarityScore(task: string, entry: { name: string; description
 	return shared / taskTokens.size
 }
 
+/**
+ * Normalize one raw library file's entry: version defaults to 1 (old entries carry
+ * no version — that IS v1 by definition), the id defaults to `name.vN`.
+ */
+export function normalizeEntry(raw: Partial<CodeLibraryEntry> & { name: string; code: string }): CodeLibraryEntry {
+	const version = Number.isFinite(raw.version) && Number(raw.version) >= 1 ? Math.trunc(Number(raw.version)) : 1
+	return {
+		...raw,
+		lang: typeof raw.lang === 'string' && raw.lang ? raw.lang : 'py',
+		version,
+		id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `${raw.name}.v${version}`,
+		parentId: typeof raw.parentId === 'string' && raw.parentId.trim() ? raw.parentId.trim() : null,
+	}
+}
+
 export function loadLibraryEntries(dir: string): CodeLibraryEntry[] {
 	let files: string[]
 	try {
@@ -52,18 +80,45 @@ export function loadLibraryEntries(dir: string): CodeLibraryEntry[] {
 		try {
 			const raw = JSON.parse(readFileSync(join(dir, file), 'utf8')) as Partial<CodeLibraryEntry>
 			if (typeof raw.code === 'string' && raw.code.trim() && typeof raw.name === 'string') {
-				entries.push({
-					name: raw.name,
-					lang: typeof raw.lang === 'string' ? raw.lang : 'py',
-					description: typeof raw.description === 'string' ? raw.description : undefined,
-					code: raw.code,
-				})
+				entries.push(normalizeEntry(raw as Partial<CodeLibraryEntry> & { name: string; code: string }))
 			}
 		} catch {
 			// A broken library file is skipped, never fatal.
 		}
 	}
 	return entries
+}
+
+/** A safe file name for an entry id (the id already looks like `add-total.v2`). */
+export function entryFileName(id: string): string {
+	return `${id.replace(/[^a-zA-Z0-9._-]+/g, '-')}.json`
+}
+
+/** Write one entry as its own file; never touches any other file. */
+export function saveEntry(dir: string, entry: CodeLibraryEntry): string {
+	writeFileSync(join(dir, entryFileName(entry.id ?? `${entry.name}.v${entry.version ?? 1}`)), JSON.stringify(entry, null, 1) + '\n')
+	return entryFileName(entry.id ?? `${entry.name}.v${entry.version ?? 1}`)
+}
+
+/**
+ * The version the NEXT derived entry of a family gets: the family is every entry
+ * sharing the name; the next version is one past the highest seen (old entries
+ * without a version count as v1). Deriving twice from the same parent therefore
+ * never collides.
+ */
+export function nextDerivedVersion(entries: CodeLibraryEntry[], name: string): number {
+	const versions = entries.filter((e) => e.name === name).map((e) => e.version ?? 1)
+	return versions.length ? Math.max(...versions) + 1 : 1
+}
+
+/**
+ * The entry a derive scene starts from, by exact id or name; when several versions
+ * share a name the newest (highest version) wins — deriving adapts the latest form.
+ */
+export function findEntry(entries: CodeLibraryEntry[], nameOrId: string): CodeLibraryEntry | null {
+	const exact = entries.filter((e) => e.id === nameOrId || e.name === nameOrId)
+	if (!exact.length) return null
+	return exact.sort((a, b) => (b.version ?? 1) - (a.version ?? 1))[0]
 }
 
 /**
@@ -88,5 +143,9 @@ export function similarLibraryBlock(
 	return `## Similar library items (adapt their approach, do not copy blindly)\n\n${items}\n`
 }
 
-/** The repo's library directory (M4 will own its writer). */
-export const libraryDir = () => join(REPO_ROOT, 'library')
+/**
+ * The repo's library directory (M4 will own its promotion writer). Env-overridable
+ * (`OMPP_LIBRARY_DIR`) so tests point the whole version chain at a temp dir — the
+ * same per-call env reads the LLM layer uses.
+ */
+export const libraryDir = () => process.env.OMPP_LIBRARY_DIR || join(REPO_ROOT, 'library')

@@ -1,8 +1,17 @@
-import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { loadLibraryEntries, similarLibraryBlock, similarityScore } from '../server/codeLibrary'
+import {
+	entryFileName,
+	findEntry,
+	loadLibraryEntries,
+	nextDerivedVersion,
+	normalizeEntry,
+	similarLibraryBlock,
+	similarityScore,
+	saveEntry,
+} from '../server/codeLibrary'
 
 function makeLibrary(entries: Record<string, unknown>[]): string {
 	const dir = mkdtempSync(join(tmpdir(), 'codegen-library-'))
@@ -59,5 +68,72 @@ describe('codeLibrary (the read-only seam the codegen prompt consults)', () => {
 		expect(block).toContain('item0')
 		expect(block).toContain('item1')
 		expect(block).not.toContain('item2')
+	})
+})
+
+describe('codeLibrary version chain (M3b: derive writes new entries, old ones stay)', () => {
+	it('old entries without version/parentId ARE v1 (schema upgrade is backward compatible)', () => {
+		const dir = makeLibrary([{ name: 'old-entry', lang: 'py', code: 'output = __df' }])
+		const [entry] = loadLibraryEntries(dir)
+		expect(entry.version).toBe(1)
+		expect(entry.id).toBe('old-entry.v1')
+		expect(entry.parentId).toBeNull()
+		// Retrieval (the M3a keyword ranking) is unchanged for old entries.
+		expect(similarLibraryBlock('old-entry task', dir)).toContain('old-entry')
+	})
+
+	it('a v2 entry keeps its chain fields through a load', () => {
+		const dir = makeLibrary([
+			{
+				id: 'add-total.v2',
+				name: 'add-total',
+				lang: 'ts',
+				code: 'export default () => 1',
+				version: 2,
+				parentId: 'add-total.v1',
+				outputSchema: 'total:number',
+			},
+		])
+		const [entry] = loadLibraryEntries(dir)
+		expect(entry).toMatchObject({ id: 'add-total.v2', version: 2, parentId: 'add-total.v1' })
+	})
+
+	it('nextDerivedVersion is one past the family max; an unknown family starts at 1', () => {
+		const entries = [
+			normalizeEntry({ name: 'add-total', code: 'a', version: 1 }),
+			normalizeEntry({ name: 'add-total', code: 'b', version: 2 }),
+			normalizeEntry({ name: 'other', code: 'c' }),
+		]
+		expect(nextDerivedVersion(entries, 'add-total')).toBe(3)
+		expect(nextDerivedVersion(entries, 'fresh')).toBe(1)
+	})
+
+	it('findEntry prefers the newest version of a family, or an exact id', () => {
+		const entries = [
+			normalizeEntry({ name: 'add-total', code: 'a', version: 1 }),
+			normalizeEntry({ name: 'add-total', code: 'b', version: 2 }),
+		]
+		expect(findEntry(entries, 'add-total')?.version).toBe(2)
+		expect(findEntry(entries, 'add-total.v1')?.version).toBe(1)
+		expect(findEntry(entries, 'nope')).toBeNull()
+	})
+
+	it('saveEntry writes one file per entry and never touches the others', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'library-write-'))
+		const first = normalizeEntry({ name: 'add-total', code: 'a', version: 1 })
+		saveEntry(dir, first)
+		expect(readdirSync(dir)).toEqual(['add-total.v1.json'])
+		const derived = { ...normalizeEntry({ name: 'add-total', code: 'b', version: 2, parentId: 'add-total.v1' }), id: 'add-total.v2' }
+		saveEntry(dir, derived)
+		expect(readdirSync(dir).sort()).toEqual(['add-total.v1.json', 'add-total.v2.json'])
+		// The old entry's file content is exactly what it was.
+		expect(JSON.parse(readFileSync(join(dir, 'add-total.v1.json'), 'utf8'))).toMatchObject({ code: 'a', version: 1 })
+		// And both load back through the normal read seam.
+		expect(loadLibraryEntries(dir)).toHaveLength(2)
+	})
+
+	it('entryFileName is filesystem-safe for odd ids', () => {
+		expect(entryFileName('add total/v2!')).toBe('add-total-v2-.json')
+		expect(entryFileName('add-total.v2')).toBe('add-total.v2.json')
 	})
 })

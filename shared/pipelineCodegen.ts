@@ -33,6 +33,11 @@ export interface PipelineCodegenRequest {
 	currentCode?: string | null
 	/** The card's last run error, if any. */
 	lastError?: string | null
+	// --- M3b (decompose verify): a code draft that already exists (from the decompose
+	// call) skips generation and goes straight into the fixture probe + repair loop. ---
+	seedCode?: string | null
+	/** The seeded draft's own fixture proposal (used only when nothing is wired upstream). */
+	seedFixture?: string | null
 }
 
 /** Token usage accumulated across the flow's LLM calls. */
@@ -80,3 +85,53 @@ export interface PipelineCodegenFailure {
 }
 
 export type PipelineCodegenReply = PipelineCodegenResult | PipelineCodegenFailure
+
+// --- M3b: the "derive from library" scene (scene 4) --------------------------
+
+/** Derive a library item into a new code draft adapted to the card's context. */
+export interface PipelineLibraryDeriveRequest {
+	/** The library entry to derive from: its exact id or (family) name. */
+	source: string
+	/**
+	 * What the derived card should become. Empty/omitted → the default job:
+	 * "adapt the item to the card's current upstream and downstream schemas".
+	 */
+	task?: string | null
+	lang: PipelineCodegenLang
+	inputNames: string[]
+	outNames: string[]
+	inputSchema?: string | null
+	outputSchema?: string | null
+	inputSample?: string | null
+	currentCode?: string | null
+	lastError?: string | null
+}
+
+/** The new library entry a successful derive wrote (the version chain's link). */
+export interface PipelineLibraryDerived {
+	id: string
+	name: string
+	version: number
+	parentId: string | null
+}
+
+export interface PipelineLibraryDeriveResult extends PipelineCodegenResult {
+	/** The library entry this derive created (absent when the flow ended exhausted —
+	 * a failing adaptation is never saved into the chain). */
+	library?: PipelineLibraryDerived
+	/** Display text for the card: "derived from <name> v<version>". */
+	derivedFrom: string
+}
+
+export type PipelineLibraryDeriveReply = PipelineLibraryDeriveResult | PipelineCodegenFailure
+
+/** The library list the Code card's picker reads (no code bodies — the server owns those). */
+export interface PipelineLibraryListItem {
+	id: string
+	name: string
+	lang: string
+	version: number
+	parentId: string | null
+	description?: string
+	outputSchema?: string | null
+}
