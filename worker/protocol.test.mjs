@@ -57,13 +57,27 @@ if (fail.ok !== false || !fail.error) {
 }
 
 // 3. the worker answers again after the failure (the protocol survives errors).
+// M1 shape: a scalar result reports `kind: "value"`.
 const again = await request(proc, { cmd: 'run', code: '__df.shape[0]', data: CSV })
-console.log('again ok =', again.ok, '| columns =', JSON.stringify(again.columns), '| rows =', JSON.stringify(again.rows))
-if (!again.ok || again.columns[0] !== 'value') {
+console.log('again ok =', again.ok, '| kind =', again.kind, '| value =', JSON.stringify(again.value))
+if (!again.ok || again.kind !== 'value' || again.value !== 3) {
 	console.error('worker did not survive a failing run')
 	proc.kill()
 	process.exit(1)
 }
+
+// 4. M1: the CSV text itself (not a path) is the normal input form.
+const csvText = await request(proc, {
+	cmd: 'run',
+	code: '__df.assign(total=__df["qty"] * __df["price"])',
+	csv: 'product,qty,price\nmug,3,8.5\nlamp,1,42.0\n',
+})
+if (!csvText.ok || csvText.kind !== 'table' || csvText.rows[0].total !== 25.5) {
+	console.error('csv-content run failed the expectations')
+	proc.kill()
+	process.exit(1)
+}
+console.log('csv-content ok =', csvText.ok, '| rows[0].total =', csvText.rows[0].total)
 
 proc.stdin.write(JSON.stringify({ cmd: 'stop' }) + '\n')
 await new Promise((resolve) => proc.on('exit', resolve))

@@ -114,47 +114,87 @@ func httpOutHost(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Va
 type runRequest struct {
 	Code  string          `json:"code"`
 	Input json.RawMessage `json:"input"`
+	// Lang: "js" (default) or "ts". TypeScript is compiled with moejs's own
+	// CompileTS (types erased; a type error is a compile error, not a runtime one).
+	Lang string `json:"lang,omitempty"`
 }
 
 // runOnce builds a fresh runtime for one request: new runtime per node run,
-// the two host functions, the module compiled from the request's code, and
-// `run(input)` called under a run timeout.
-func runOnce(req runRequest) (any, error) {
-	mod, err := moejs.Compile("node.js", req.Code)
+// the host functions (httpOut, readFile, log), the module compiled from the
+// request's code, and `run(input)` called under a run timeout. The returned
+// result is the fulfillment value when run is async (a Call on an async
+// function returns its promise; the jobs run before Call returns).
+func runOnce(req runRequest) (result any, logs []string, err error) {
+	compile := moejs.Compile
+	if req.Lang == "ts" {
+		compile = moejs.CompileTS
+	}
+	mod, err := compile("node.js", req.Code)
 	if err != nil {
-		return nil, fmt.Errorf("compile: %v", err)
+		return nil, nil, fmt.Errorf("compile: %v", err)
 	}
 	hook, err := mod.Hook("run")
 	if err != nil {
-		return nil, fmt.Errorf("the code must export `run(input)`: %v", err)
+		return nil, nil, fmt.Errorf("the code must export `run(input)`: %v", err)
 	}
 	rt := moejs.NewRuntime(moejs.Options{})
 	// rt.Function only builds the function value; SetGlobal makes it a global.
 	if err := rt.SetGlobal("httpOut", rt.Function("httpOut", 1, httpOutHost)); err != nil {
-		return nil, fmt.Errorf("attach httpOut: %v", err)
+		return nil, nil, fmt.Errorf("attach httpOut: %v", err)
 	}
 	if err := rt.SetGlobal("readFile", rt.Function("readFile", 1, readFileHost)); err != nil {
-		return nil, fmt.Errorf("attach readFile: %v", err)
+		return nil, nil, fmt.Errorf("attach readFile: %v", err)
+	}
+	// `log` is the one output channel: the module (built by the server route)
+	// defines a `console` shim over it. moejs itself ships no console.
+	logHost := func(r *moejs.Realm, this moejs.Value, args []moejs.Value) (moejs.Value, error) {
+		parts := make([]string, len(args))
+		for i := range args {
+			parts[i] = moejs.Arg(args, i).String()
+		}
+		logs = append(logs, strings.Join(parts, " "))
+		return moejs.Undefined(), nil
+	}
+	if err := rt.SetGlobal("log", rt.Function("log", 1, logHost)); err != nil {
+		return nil, nil, fmt.Errorf("attach log: %v", err)
 	}
 	if err := rt.Load(mod); err != nil {
-		return nil, fmt.Errorf("load: %v", err)
+		return nil, logs, fmt.Errorf("load: %v", err)
 	}
 	arg := moejs.Undefined()
 	if len(req.Input) > 0 {
 		arg, err = rt.ParseJSON(req.Input)
 		if err != nil {
-			return nil, fmt.Errorf("input is not valid JSON: %v", err)
+			return nil, logs, fmt.Errorf("input is not valid JSON: %v", err)
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { rt.Interrupt(context.Cause(ctx)) })
 	defer stop()
-	result, err := rt.Call(hook, arg)
+	value, err := rt.Call(hook, arg)
 	if err != nil {
-		return nil, err
+		return nil, logs, err
 	}
-	return rt.ToGo(result)
+	// An async run settles before Call returns (the jobs run at the end of a
+	// Call): unwrap the promise so the response carries the value, and turn a
+	// rejected run into the structured error (a Call on an async function
+	// itself reports no error for a rejection).
+	if state, inner, ok := moejs.PromiseResult(value); ok {
+		if state == moejs.PromiseRejected {
+			if msg, gerr := rt.Get(inner, "message"); gerr == nil {
+				if text := msg.String(); text != "" && text != "undefined" {
+					return nil, logs, fmt.Errorf("%s", text)
+				}
+			}
+			return nil, logs, fmt.Errorf("the run failed (no error message)")
+		}
+		if state == moejs.PromiseFulfilled {
+			value = inner
+		}
+	}
+	result, err = rt.ToGo(value)
+	return result, logs, err
 }
 
 func handleRun(w http.ResponseWriter, r *http.Request) {
@@ -171,12 +211,20 @@ func handleRun(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "no code"})
 		return
 	}
-	result, err := runOnce(req)
+	result, logs, err := runOnce(req)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		body := map[string]any{"ok": false, "error": err.Error()}
+		if len(logs) > 0 {
+			body["logs"] = logs
+		}
+		writeJSON(w, http.StatusOK, body)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": result})
+	body := map[string]any{"ok": true, "result": result}
+	if len(logs) > 0 {
+		body["logs"] = logs
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

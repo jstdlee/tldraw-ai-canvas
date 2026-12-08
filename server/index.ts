@@ -23,6 +23,7 @@ import { createSecret, deleteSecret, getSecretValue } from './secretsStore'
 import { DbError, getSchema, normalizeConn, runQuery, testConnection } from './db'
 import { DbConn } from '../shared/dbConn'
 import { resolveSecret } from '../shared/secrets'
+import { execJs, execPython, type ExecJsInput, type ExecPythonInput } from './exec'
 import { SearchOptions, SearchProviderId } from '../shared/search'
 import { runSearch } from './search'
 import { loadSearchConfig, saveSearchConfig, SearchConfig } from './searchConfig'
@@ -186,6 +187,18 @@ app.get('/api/models', async (c) => {
 app.get('/api/models/health', async (c) => {
 	const force = c.req.query('force') === '1'
 	return c.json(await checkModelsHealth(force))
+})
+
+// --- Exec: local code execution for Code cards (M1 seam S6) ------------------
+
+app.post('/api/exec/python', async (c) => {
+	const input = (await c.req.json()) as ExecPythonInput
+	return c.json(await execPython(input))
+})
+
+app.post('/api/exec/js', async (c) => {
+	const input = (await c.req.json()) as ExecJsInput
+	return c.json(await execJs(input))
 })
 
 // --- Web: HTTP request, download, save, link preview -------------------------
