@@ -20,6 +20,7 @@ import {
 	IconChevronDown,
 	IconChevronRight,
 	IconCodeBrackets,
+	IconDownload,
 	IconGlobe,
 	IconGroup,
 	IconOutput,
@@ -38,6 +39,7 @@ import {
 import { NEW_NODE_FONT_PX } from '../constants'
 import { $customNodes, addCustomNodeToCanvas, deleteCustomNode, refreshCustomNodes, type CustomNodeMeta } from '../customNodes'
 import { DecomposePicker } from './DecomposePicker'
+import { downloadPipelineJson } from '../pipelineExport'
 import { getNodeDefinitions, NodeType } from '../nodes/nodeTypes'
 import { createNodeAt } from '../placeNode'
 
@@ -435,6 +437,12 @@ export function ImagePipelineSidebar({ editor }: { editor: Editor }) {
 						{flyoutsReady && <DecomposePicker editor={editor} />}
 						<UiIconButton
 							className="ImagePipelineSidebar-railButton"
+							icon={<IconDownload />}
+							title="Export the whole pipeline as *.pipeline.json"
+							onClick={() => downloadPipelineJson(editor)}
+						/>
+						<UiIconButton
+							className="ImagePipelineSidebar-railButton"
 							icon={<IconSidebarExpand />}
 							title="Expand (Shift+B)"
 							onClick={() => $libraryRail.set(false)}
@@ -491,6 +499,11 @@ export function ImagePipelineSidebar({ editor }: { editor: Editor }) {
 						<span>Nodes</span>
 						<div className="ImagePipelineSidebar-headerActions">
 							{flyoutsReady && <DecomposePicker editor={editor} />}
+							<UiIconButton
+								icon={<IconDownload />}
+								title="Export the whole pipeline as *.pipeline.json"
+								onClick={() => downloadPipelineJson(editor)}
+							/>
 							<UiIconButton
 								icon={<IconSidebarCollapse />}
 								title="Collapse (Shift+B)"
