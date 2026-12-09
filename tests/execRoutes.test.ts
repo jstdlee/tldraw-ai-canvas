@@ -26,10 +26,11 @@ async function call(path: string, body: unknown): Promise<{ status: number; data
 
 beforeAll(async () => {
 	// One round-trip each so the (possibly slow to build) child processes exist
-	// before the tests that kill them.
+	// before the tests that kill them. Generous hook timeout: on a fresh
+	// machine this pays the on-demand venv bootstrap and the execd go build.
 	await expect(execPython({ code: '0' })).resolves.toMatchObject({ ok: true })
 	await expect(execJs({ code: 'export default function run() { return "ok" }' })).resolves.toMatchObject({ ok: true })
-})
+}, 600_000)
 
 afterAll(async () => {
 	const { stopExecProcesses } = await import('../server/execProcesses')

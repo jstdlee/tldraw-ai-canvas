@@ -73,7 +73,8 @@ function tableOf(text: string): Table {
 
 beforeAll(async () => {
 	// The real worker needs the real venv (pandas): bootstrap it on demand —
-	// the same path CI's fresh checkout and a first app launch take.
+	// the same path CI's fresh checkout and a first app launch take. Generous
+	// hook timeout: on a fresh machine this is the full venv bootstrap.
 	const venvDir = await ensurePythonVenv()
 	worker = spawn(venvPythonPath(venvDir), [join('worker', 'worker.py')], {
 		cwd: process.cwd(),
@@ -89,7 +90,7 @@ beforeAll(async () => {
 		const pending = replyQueue.shift()
 		pending?.resolve(JSON.parse(text) as AtomReply)
 	})
-})
+}, 600_000)
 
 afterAll(async () => {
 	if (!worker) return

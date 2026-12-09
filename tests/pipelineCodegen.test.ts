@@ -250,9 +250,11 @@ describe('the real fixture probe (venv worker / sidecar through the exec seams)'
 	beforeAll(async () => {
 		const { execPython, execJs } = await import('../server/exec')
 		// One round-trip each so the child processes exist before the probes run.
+		// Generous hook timeout: on a fresh machine this pays the on-demand
+		// venv bootstrap and (if uncommitted) the execd go build.
 		await expect(execPython({ code: '0' })).resolves.toMatchObject({ ok: true })
 		await expect(execJs({ code: 'export default function run() { return "ok" }' })).resolves.toMatchObject({ ok: true })
-	})
+	}, 600_000)
 
 	afterAll(async () => {
 		const { stopExecProcesses } = await import('../server/execProcesses')
