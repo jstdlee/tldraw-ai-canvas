@@ -1,5 +1,4 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -8,6 +7,7 @@ import { runTable } from '../shared/tableOps'
 import type { TableJob } from '../shared/tableOps'
 import { prepareChartAtomic } from '../shared/chartAtomic'
 import type { Table } from '../shared/tableOps'
+import { ensurePythonVenv, venvPythonPath } from '../server/venvBootstrap'
 
 /**
  * M5 (atomic-pipeline): the worker's full-run atom dispatch (worker/worker.py) is the
@@ -19,11 +19,6 @@ import type { Table } from '../shared/tableOps'
 
 const CSV = 'city,product,qty,price\nParis,mug,3,8.5\nOslo,lamp,1,42\nParis,pen,12,2.5\nOslo,mug,2,8.5\nLima,pen,4,2.5\n'
 const SPARSE_CSV = 'a,b\n1,\n2,x\n,3\n4,\n'
-
-function pythonBin(): string {
-	const venv = join(process.cwd(), '.venv', 'bin', 'python3')
-	return existsSync(venv) ? venv : 'python3'
-}
 
 let worker: ChildProcessWithoutNullStreams | null = null
 
@@ -76,8 +71,13 @@ function tableOf(text: string): Table {
 	return parseTableText(text)
 }
 
-beforeAll(() => {
-	worker = spawn(pythonBin(), [join('worker', 'worker.py')], { cwd: process.cwd() }) as ChildProcessWithoutNullStreams
+beforeAll(async () => {
+	// The real worker needs the real venv (pandas): bootstrap it on demand —
+	// the same path CI's fresh checkout and a first app launch take.
+	const venvDir = await ensurePythonVenv()
+	worker = spawn(venvPythonPath(venvDir), [join('worker', 'worker.py')], {
+		cwd: process.cwd(),
+	}) as ChildProcessWithoutNullStreams
 	// A killed worker (one ask() timing out) must not wedge the suite: reject on exit.
 	worker.on('exit', () => {
 		worker = null

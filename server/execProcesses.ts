@@ -14,11 +14,12 @@
  * down when the server closes (also wired to SIGINT/SIGTERM in index.ts).
  */
 import { spawn, type ChildProcess } from 'node:child_process'
-import { accessSync, constants } from 'node:fs'
+import { accessSync, constants, mkdirSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DATA_DIR } from './config'
+import { ensurePythonVenv, venvPythonPath } from './venvBootstrap'
 
 /** Repo root (server/ sits one level under it). */
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -69,10 +70,12 @@ export type PythonWorkerReply =
 	| { ok: true; kind: 'value'; value: unknown; stdout: string; maxrssKb?: number }
 	| { ok: false; error: string; stdout: string }
 
-class PythonWorkerManager {
+export class PythonWorkerManager {
 	private proc: ChildProcess | null = null
 	/** Requests run one at a time: this chain serializes them. */
 	private queue: Promise<unknown> = Promise.resolve()
+
+	constructor(private readonly venvDirOverride?: string) {}
 
 	run(request: PythonWorkerRequest, timeoutMs = EXEC_TIMEOUT_MS): Promise<PythonWorkerReply> {
 		const next = this.queue.then(
@@ -84,7 +87,7 @@ class PythonWorkerManager {
 	}
 
 	private async attempt(request: PythonWorkerRequest & { cmd: string }, timeoutMs: number): Promise<PythonWorkerReply> {
-		const proc = this.proc && this.proc.exitCode == null && !this.proc.killed ? this.proc : this.spawn()
+		const proc = this.proc && this.proc.exitCode == null && !this.proc.killed ? this.proc : await this.spawn()
 		try {
 			return await this.talk(proc, request, timeoutMs)
 		} catch (error) {
@@ -92,7 +95,7 @@ class PythonWorkerManager {
 			// (its exit event has not been delivered yet): that request must still
 			// succeed — retry once on a guaranteed-fresh process. Timeouts and bad
 			// replies are not retried (the run is genuinely too slow / broken).
-			if (this.isVanished(error)) return this.talk(this.spawn(), request, timeoutMs)
+			if (this.isVanished(error)) return this.talk(await this.spawn(), request, timeoutMs)
 			throw error
 		}
 	}
@@ -152,8 +155,14 @@ class PythonWorkerManager {
 		return { fail }
 	}
 
-	private spawn(): ChildProcess {
-		const proc = spawn(join(REPO_ROOT, '.venv', 'bin', 'python3'), [join(REPO_ROOT, 'worker', 'worker.py')], {
+	private async spawn(): Promise<ChildProcess> {
+		// The venv is bootstrapped on demand (a fresh checkout or a shipped app
+		// has none): python -m venv + the pinned pandas, once, before spawn.
+		const venvDir = await ensurePythonVenv(this.venvDirOverride)
+		// The worker's cwd is the declared data directory — create it, or the
+		// spawn fails with ENOENT on a fresh checkout where data/ is gitignored.
+		mkdirSync(DATA_DIR, { recursive: true })
+		const proc = spawn(venvPythonPath(venvDir), [join(REPO_ROOT, 'worker', 'worker.py')], {
 			// The declared data directory is the worker's cwd: `data:` paths are
 			// relative to it and nothing outside it is reachable by name.
 			cwd: DATA_DIR,
