@@ -9,7 +9,7 @@
  * `Scripts\python.exe`, POSIX ones under `bin/python3` — both supported.
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -58,19 +58,39 @@ function runStep(cmd: string, args: string[], opts: StepOptions): void {
 	}
 }
 
+/** Written only when the venv is complete: interpreter present AND pandas installed. */
+function readyPathFor(venvDir: string): string {
+	return join(venvDir, '.ompp-venv-ready')
+}
+
+function isReady(venvDir: string): boolean {
+	return existsSync(readyPathFor(venvDir))
+}
+
+function markReady(venvDir: string): void {
+	writeFileSync(readyPathFor(venvDir), new Date().toISOString())
+}
+
+function pipBin(venvDir: string): string {
+	return process.platform === 'win32' ? join(venvDir, 'Scripts', 'pip.exe') : join(venvDir, 'bin', 'pip3')
+}
+
+function installPandas(venvDir: string): void {
+	runStep(pipBin(venvDir), ['install', '--disable-pip-version-check', '--no-input', PANDAS_SPEC], {
+		timeoutMs: 10 * 60_000,
+		label: `pip install ${PANDAS_SPEC}`,
+	})
+}
+
 function bootstrap(venvDir: string): string {
 	const interpreter = process.env.OMPP_BOOTSTRAP_PYTHON || (process.platform === 'win32' ? 'python' : 'python3')
 	mkdirSync(dirname(venvDir), { recursive: true })
 	runStep(interpreter, ['-m', 'venv', venvDir], { timeoutMs: 5 * 60_000, label: `venv create (${interpreter})` })
-	const pip =
-		process.platform === 'win32' ? join(venvDir, 'Scripts', 'pip.exe') : join(venvDir, 'bin', 'pip3')
-	runStep(pip, ['install', '--disable-pip-version-check', '--no-input', PANDAS_SPEC], {
-		timeoutMs: 10 * 60_000,
-		label: `pip install ${PANDAS_SPEC}`,
-	})
+	installPandas(venvDir)
 	if (!existsSync(venvPythonPath(venvDir))) {
 		throw new Error(`venv python missing after bootstrap: ${venvPythonPath(venvDir)}`)
 	}
+	markReady(venvDir)
 	return venvDir
 }
 
@@ -84,7 +104,7 @@ const bootstraps = new Map<string, Promise<string>>()
  */
 export function ensurePythonVenv(venvDirOverride?: string): Promise<string> {
 	const venvDir = venvDirOverride ?? pythonVenvDir()
-	if (existsSync(venvPythonPath(venvDir))) return Promise.resolve(venvDir)
+	if (isReady(venvDir)) return Promise.resolve(venvDir)
 	let promise = bootstraps.get(venvDir)
 	if (!promise) {
 		promise = Promise.resolve()
@@ -124,11 +144,15 @@ function lockPathFor(venvDir: string): string {
 	return `${venvDir}.bootstrap-lock`
 }
 
-async function waitForVenvOrLockRelease(venvDir: string): Promise<void> {
+async function waitForVenvOrLockRelease(venvDir: string): Promise<boolean> {
+	// Resolve true when the holder finished (ready marker), false when it
+	// released without one (failed / died) so the caller can retry. A venv
+	// whose interpreter exists but whose pandas install is still running must
+	// NOT count as ready — that exact race killed workers with an ImportError.
 	const deadline = Date.now() + LOCK_WAIT_MS
 	while (Date.now() < deadline) {
-		if (existsSync(venvPythonPath(venvDir))) return
-		if (!existsSync(lockPathFor(venvDir))) return // holder failed and cleared the slot
+		if (isReady(venvDir)) return true
+		if (!existsSync(lockPathFor(venvDir))) return false
 		await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_MS))
 	}
 	throw new Error(`timed out waiting for the python venv at ${venvDir}`)
@@ -141,23 +165,31 @@ async function ensureWithLock(venvDir: string): Promise<string> {
 		mkdirSync(lock)
 		locked = true
 	} catch {
-		// Someone else holds the lock: wait for their venv, then use it.
-		await waitForVenvOrLockRelease(venvDir)
-		if (existsSync(venvPythonPath(venvDir))) return venvDir
-		// The holder failed without releasing (e.g. SIGKILL): retry once.
+		// Someone else holds the lock: wait for their outcome.
+		const finished = await waitForVenvOrLockRelease(venvDir)
+		if (finished) return venvDir
+		// The holder failed (or died mid-install): retry once ourselves.
 		try {
 			mkdirSync(lock)
 			locked = true
 		} catch {
-			await waitForVenvOrLockRelease(venvDir)
-			if (existsSync(venvPythonPath(venvDir))) return venvDir
+			const again = await waitForVenvOrLockRelease(venvDir)
+			if (again) return venvDir
 			throw new Error(`could not acquire the python venv bootstrap lock for ${venvDir}`)
 		}
 	}
 	try {
-		// Double-check inside the lock: a holder may have finished while we
-		// were between attempts.
-		if (existsSync(venvPythonPath(venvDir))) return venvDir
+		// Double-check inside the lock: a previous holder may have finished
+		// while we were between attempts.
+		if (isReady(venvDir)) return venvDir
+		if (existsSync(venvPythonPath(venvDir))) {
+			// A pre-existing venv that never completed a bootstrap (the repo's
+			// own .venv, or a half-finished one): make pandas present — a no-op
+			// when already satisfied — and mark it ready. Never recreate it.
+			installPandas(venvDir)
+			markReady(venvDir)
+			return venvDir
+		}
 		return bootstrap(venvDir)
 	} finally {
 		if (locked) releaseLock(venvDir)
